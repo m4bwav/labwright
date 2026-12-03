@@ -1,7 +1,7 @@
 {
   "evergreen": "1.0",
   "name": "labwright",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "kind": "skill",
   "main": "SKILL.md",
   "files": {

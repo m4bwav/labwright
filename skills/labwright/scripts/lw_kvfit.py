@@ -1,0 +1,128 @@
+# harvestwright: al-kv-cache https://insiderllm.com/guides/kv-cache-optimization-guide/ tier - 2026-12-03
+"""labwright kvfit: predicted largest num_ctx per Ollama model that stays 100% on the GPU.
+
+Kept out of lw.py because Ollama's /api/show is a POST (a read, but lw.py bans the
+verb). Nothing is loaded or changed: /api/show, /api/tags and /api/ps only.
+
+Fit: f16 KV bytes per token = sum over layers of kv_heads x (key + value length) x 2
+(sliding-window layers hold at most the window, so they are a fixed cost). The size
+at num_ctx 4096 is measured from /api/ps when the model is fully on the GPU, else
+estimated as weights + 4096 tokens of cache. The answer is the largest power of two
+c in 8192..min(131072, model max) with base + 1.1 x kv_per_token x (c - 4096) <= budget.
+"""
+from __future__ import annotations
+
+import json
+import urllib.request
+
+import lw
+
+GROWTH = 1.1  # compute buffer grows with the cache: measured 1.01-1.09 x the KV bytes
+DEFAULT_BUDGET_GB = 14.5
+
+
+def show(base: str, model: str, timeout: float = 10.0) -> dict | None:
+    req = urllib.request.Request(base + "/api/show", data=json.dumps({"model": model}).encode(),
+                                 method="POST", headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8")).get("model_info") or {}
+    except (OSError, ValueError):
+        return None
+
+
+def kv_bytes(info: dict) -> tuple[int, int]:
+    """(bytes per token that grow with num_ctx, fixed bytes) of an f16 KV cache."""
+    arch = info.get("general.architecture", "")
+    g = lambda k, d=None: info.get(f"{arch}.{k}", d)  # noqa: E731
+    layers = int(g("block_count") or 0)
+    heads, kvh = g("attention.head_count"), g("attention.head_count_kv")
+    if not layers or not kvh:
+        return 0, 0
+    heads0 = heads[0] if isinstance(heads, list) else heads
+    head_dim = (g("embedding_length") or 0) // heads0 if heads0 else 0
+    kl, vl = g("attention.key_length", head_dim), g("attention.value_length", head_dim)
+    kls, vls = g("attention.key_length_swa", kl), g("attention.value_length_swa", vl)
+    window, pattern = g("attention.sliding_window"), g("attention.sliding_window_pattern")
+    per_tok = fixed = 0
+    for i in range(layers):
+        n = kvh[i] if isinstance(kvh, list) else kvh
+        if window and isinstance(pattern, list) and i < len(pattern) and pattern[i]:
+            fixed += n * (kls + vls) * 2 * window
+        else:
+            per_tok += n * (kl + vl) * 2
+    return per_tok, fixed
+
+
+def fit_ctx(base: float, per_tok: int, budget: float, top: int = 131072) -> int:
+    best, c = 8192, 8192
+    while c <= top:
+        if base + GROWTH * per_tok * (c - 4096) <= budget:
+            best = c
+        c *= 2
+    return best
+
+
+def fit_model(base_url: str, model: str, budget: float) -> dict:
+    out = {"model": model}
+    info = show(base_url, model)
+    if info is None:
+        return {**out, "error": "no /api/show answer"}
+    per_tok, fixed = kv_bytes(info)
+    if not per_tok:
+        return {**out, "error": "model_info lacks layer or kv head counts"}
+    arch = info.get("general.architecture", "")
+    top = min(131072, int(info.get(f"{arch}.context_length") or 131072))
+    tags, _ = lw.http_get_json(base_url + "/api/tags")
+    weights = next((m.get("size") for m in (tags or {}).get("models") or [] if m.get("name") == model), None)
+    ps, _ = lw.http_get_json(base_url + "/api/ps")
+    base, src = None, None
+    for m in (ps or {}).get("models") or []:
+        # some models (gemma4) report a size below their weights: trust only sizes >= weights
+        if m.get("name") == model and m.get("size") and m.get("size") == m.get("size_vram") \
+                and weights and m["size"] >= weights:
+            base, src = m["size"] - GROWTH * per_tok * ((m.get("context_length") or 4096) - 4096), "measured"
+    if base is None:
+        if not weights:
+            return {**out, "error": "not installed"}
+        base, src = weights + per_tok * 4096 + fixed, "estimate"
+    ctx = fit_ctx(base, per_tok, budget, top)
+    return {**out, "kv_kib_per_token": round(per_tok / 1024, 1), "fixed_gb": round(fixed / 1e9, 2),
+            "base_gb": round(base / 1e9, 2), "base_src": src, "max_ctx": top, "fit_ctx": ctx,
+            "predicted_gb": round((base + GROWTH * per_tok * (ctx - 4096)) / 1e9, 2)}
+
+
+def kvfit(reg: dict, models: list[str], host: str | None = None, budget_gb: float = DEFAULT_BUDGET_GB) -> dict:
+    """Per Ollama service: the named models, or the loaded ones when none is named."""
+    rows = []
+    for h in reg.get("hosts", []):
+        if host and h.get("name") != host:
+            continue
+        for svc in h.get("services", []):
+            if svc.get("type") != "ollama":
+                continue
+            base_url = svc["url"].rstrip("/")
+            names = list(models)
+            if not names:
+                ps, err = lw.http_get_json(base_url + "/api/ps")
+                if err:
+                    rows.append({"host": h.get("name"), "error": err})
+                    continue
+                names = [m.get("name") for m in (ps or {}).get("models") or []]
+            for n in names:
+                rows.append({"host": h.get("name"), **fit_model(base_url, n, budget_gb * 1e9)})
+    return {"budget_gb": budget_gb, "rows": rows}
+
+
+def fmt(res: dict) -> str:
+    if not res["rows"]:
+        return "kvfit: no loaded Ollama model; name one (lw.py kvfit MODEL)"
+    lines = []
+    for r in res["rows"]:
+        if "error" in r:
+            lines.append("%s %s: %s" % (r["host"], r.get("model", ""), r["error"]))
+        else:
+            lines.append("%s %s: kv=%s KiB/token base=%s GB (%s) fit ctx=%d -> %s GB of %s GB budget"
+                         % (r["host"], r["model"], r["kv_kib_per_token"], r["base_gb"], r["base_src"],
+                            r["fit_ctx"], r["predicted_gb"], res["budget_gb"]))
+    return "\n".join(lines)

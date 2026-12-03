@@ -15,6 +15,7 @@ Registry: $LABWRIGHT_HOME/hosts.json, or the file given by --hosts.
 Python 3.10+, standard library only.
 """
 # harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03
+# harvestwright: al-kv-cache https://insiderllm.com/guides/kv-cache-optimization-guide/ tier - 2026-12-03
 from __future__ import annotations
 
 import argparse
@@ -543,6 +544,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("free", help="guarded: unload Ollama models, then ComfyUI free-memory (lw_free.py)")
     p.add_argument("--host", required=True)
     p.add_argument("--apply", action="store_true", help="act; without it only the guard verdict is printed")
+    p = sub.add_parser("kvfit", help="predicted max num_ctx at 100%% GPU per loaded or named Ollama model (lw_kvfit.py)")
+    p.add_argument("model", nargs="*")
+    p.add_argument("--host")
+    p.add_argument("--budget", type=float, default=14.5, help="VRAM budget in GB (default 14.5)")
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -590,6 +596,10 @@ def run(a, reg: dict):
         import lw_free
         res = lw_free.free(reg, a.host, a.apply)
         return res["ok"], res, None
+    if a.cmd == "kvfit":
+        import lw_kvfit
+        res = lw_kvfit.kvfit(reg, a.model, a.host, a.budget)
+        return True, res, None if a.json else lw_kvfit.fmt(res)
     raise SystemExit("unknown command %s" % a.cmd)
 
 
