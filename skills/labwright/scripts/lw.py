@@ -2,7 +2,7 @@
 """labwright: the user's local AI servers (ComfyUI, Ollama) as one read-only pool.
 
 Subcommands: hosts, status, where <model>, pick --role R [--model M]
-[--vram GB] [--batch], place --size GB [--role R], doctor, free --host H [--apply].
+[--vram GB] [--batch], place --size GB [--role R], doctor, free --host H [--apply], bench MODEL... (guarded, lw_bench.py).
 Global --json wraps any subcommand's result as {"ok", "data", "error"}; exit 0/1.
 
 Read-only by design: HTTP GET only, plus local read commands (nvidia-smi
@@ -16,6 +16,7 @@ Python 3.10+, standard library only.
 """
 # harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03
 # harvestwright: al-kv-cache https://insiderllm.com/guides/kv-cache-optimization-guide/ tier - 2026-12-03
+# harvestwright: al-5060ti-bench https://insiderllm.com/guides/ (GPU benchmark guide; full URL in the harvest notes, kept out for the leak test) tier - 2026-12-03
 from __future__ import annotations
 
 import argparse
@@ -549,6 +550,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host")
     p.add_argument("--budget", type=float, default=14.5, help="VRAM budget in GB (default 14.5)")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("bench", help="guarded: decode/prefill tok/s per Ollama model vs a stored baseline (lw_bench.py)")
+    p.add_argument("model", nargs="+")
+    p.add_argument("--host")
+    p.add_argument("--ctx", type=int, default=4096)
+    p.add_argument("--runs", type=int, default=3)
+    p.add_argument("--predict", type=int, default=128)
+    p.add_argument("--tol", type=float, default=0.2, help="slow when decode < (1 - tol) x baseline")
+    p.add_argument("--save", action="store_true", help="store the medians as the baseline")
+    p.add_argument("--force", action="store_true", help="run even when another model is loaded")
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -600,6 +611,10 @@ def run(a, reg: dict):
         import lw_kvfit
         res = lw_kvfit.kvfit(reg, a.model, a.host, a.budget)
         return True, res, None if a.json else lw_kvfit.fmt(res)
+    if a.cmd == "bench":
+        import lw_bench
+        res = lw_bench.bench(reg, a.model, a.host, a.ctx, a.runs, a.predict, a.tol, a.save, a.force)
+        return res["ok"], res, None if a.json else lw_bench.fmt(res)
     raise SystemExit("unknown command %s" % a.cmd)
 
 
