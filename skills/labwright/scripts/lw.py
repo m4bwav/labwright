@@ -14,6 +14,7 @@ A host that does not answer is reported as down, never raised as an error.
 Registry: $LABWRIGHT_HOME/hosts.json, or the file given by --hosts.
 Python 3.10+, standard library only.
 """
+# harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03
 from __future__ import annotations
 
 import argparse
@@ -195,7 +196,13 @@ def probe_service(svc: dict) -> dict:
         out["models"] = [m.get("name") for m in (tags or {}).get("models") or []]
         ps, err = http_get_json(base + "/api/ps")
         if not err:
-            out["loaded"] = [m.get("name") for m in (ps or {}).get("models") or []]
+            pms = (ps or {}).get("models") or []
+            out["loaded"] = [m.get("name") for m in pms]
+            # size_vram < size means Ollama put layers on the CPU, usually because
+            # num_ctx grew the KV cache past VRAM; it runs several times slower.
+            out["loaded_detail"] = [{"name": m.get("name"), "ctx": m.get("context_length"),
+                                     "gpu_pct": int((m.get("size_vram") or 0) * 100 // m["size"]) if m.get("size") else None}
+                                    for m in pms]
     else:
         data, err = http_get_json(base + svc.get("health", "/"))
         out["up"] = err is None
@@ -232,6 +239,9 @@ def host_status(host: dict, reg: dict) -> dict:
             busy.append("%s queue %d running, %d pending" % (s["type"], s.get("running", 0), s.get("pending", 0)))
         if s.get("loaded"):
             busy.append("ollama has loaded: %s" % ", ".join(s["loaded"]))
+    split = ["%s %d%% on GPU at ctx=%s" % (d["name"], d["gpu_pct"], d["ctx"])
+             for s in up for d in s.get("loaded_detail", []) if d["gpu_pct"] is not None and d["gpu_pct"] < 100]
+    st["degraded"] = bool(split)
     gpu = st.get("gpu")
     if gpu and gpu["util_pct"] >= gpu_busy_pct(reg):
         busy.append("GPU load %d%% (work outside the queue counts)" % gpu["util_pct"])
@@ -248,6 +258,8 @@ def host_status(host: dict, reg: dict) -> dict:
         st["state"] = "draining"
         st["reasons"].insert(0, "draining (registry flag): finishes its current work, takes no new jobs")
     st["ready"] = st["state"] == "idle"
+    if split:
+        st["reasons"].insert(0, "degraded: CPU/GPU split (%s); lower num_ctx or unload" % ", ".join(split))
     if gpu and gpu.get("used_gb", 0) >= HELD_VRAM_GB:
         st["vram_free_gb"] = round(gpu["vram_gb"] - gpu["used_gb"], 1)
         st["reasons"].append("%.1f of %.1f GB VRAM held at %d%% load (cached weights or a process); a big model may not fit until it unloads"
@@ -477,7 +489,8 @@ def doctor(reg: dict, statuses: list[dict]) -> list[str]:
 # ---------------------------------------------------------------- output
 
 def fmt_status(st: dict) -> str:
-    lines = ["%s: %s%s" % (st["name"], st["state"].upper(), " (ready)" if st.get("ready") else "")]
+    lines = ["%s: %s%s%s" % (st["name"], st["state"].upper(), " (ready)" if st.get("ready") else "",
+                             " (degraded)" if st.get("degraded") else "")]
     for s in st["services"]:
         if s["up"]:
             extra = []
@@ -487,7 +500,11 @@ def fmt_status(st: dict) -> str:
                 extra.append(s["device"])
             if "models" in s:
                 extra.append("%d models" % len(s["models"]))
-            if s.get("loaded"):
+            if s.get("loaded_detail"):
+                extra.append("loaded " + ", ".join(
+                    "%s gpu=%s ctx=%s" % (d["name"], "?" if d["gpu_pct"] is None else "%d%%" % d["gpu_pct"], d["ctx"])
+                    for d in s["loaded_detail"]))
+            elif s.get("loaded"):
                 extra.append("loaded " + ", ".join(s["loaded"]))
             lines.append("  %s up  %s" % (s["type"], "; ".join(extra)))
         else:

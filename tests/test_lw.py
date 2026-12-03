@@ -1,3 +1,4 @@
+# harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03
 """Unit tests for lw.py. No network: a local http.server on 127.0.0.1 (ephemeral port)
 plays ComfyUI and Ollama; nvidia-smi and disk reads are patched."""
 import http.server
@@ -57,9 +58,9 @@ class FakeServers:
         for f, items in models.items():
             self.routes["/%s/models/%s" % (prefix, f)] = items
 
-    def ollama(self, prefix, tags=(), loaded=()):
+    def ollama(self, prefix, tags=(), loaded=(), ps=None):
         self.routes["/%s/api/tags" % prefix] = {"models": [{"name": t} for t in tags]}
-        self.routes["/%s/api/ps" % prefix] = {"models": [{"name": t} for t in loaded]}
+        self.routes["/%s/api/ps" % prefix] = {"models": ps if ps is not None else [{"name": t} for t in loaded]}
 
     def close(self):
         self.httpd.shutdown()
@@ -124,6 +125,26 @@ class TestIdle(Base):
         self.srv.ollama("ao", tags=["m:8b"], loaded=["m:8b"])
         st = lw.host_status(self.host("a", "a", ollama=True), {})
         self.assertEqual(st["state"], "busy")
+
+    def test_split_model_marks_host_degraded(self):
+        self.srv.comfy("a")
+        self.srv.ollama("ao", tags=["m:8b"], ps=[{"name": "m:8b", "size": 22974100929,
+                                                  "size_vram": 14497926348, "context_length": 131072}])
+        st = lw.host_status(self.host("a", "a", ollama=True), {})
+        self.assertTrue(st["degraded"])
+        out = lw.fmt_status(st)
+        self.assertIn("(degraded)", out)
+        self.assertIn("m:8b gpu=63% ctx=131072", out)
+
+    def test_fully_loaded_model_is_not_degraded(self):
+        self.srv.comfy("a")
+        self.srv.ollama("ao", tags=["m:8b"], ps=[{"name": "m:8b", "size": 5950000000,
+                                                  "size_vram": 5950000000, "context_length": 8192}])
+        st = lw.host_status(self.host("a", "a", ollama=True), {})
+        self.assertFalse(st["degraded"])
+        out = lw.fmt_status(st)
+        self.assertNotIn("degraded", out)
+        self.assertIn("m:8b gpu=100% ctx=8192", out)
 
     def test_down_host_is_down_not_error(self):
         st = lw.host_status(self.host("x", url=dead_url()), {})
