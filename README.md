@@ -8,6 +8,8 @@ It only reads. `lw.py` sends HTTP GET requests and runs local read commands (`nv
 
 ## Install
 
+New to this? Start with [Getting started](https://github.com/m4bwav/labwright/wiki/Getting-Started): it walks through installing [Python 3.10+](https://github.com/m4bwav/labwright/wiki/Install-Python) and the plugin, step by step per OS.
+
 ```
 /plugin marketplace add m4bwav/labwright
 /plugin install labwright@labwright
