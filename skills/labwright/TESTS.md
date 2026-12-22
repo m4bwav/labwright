@@ -6,8 +6,8 @@ Entry shape: `### T-YYYYMMDD-n · date · harness · env · passed/total`. Newes
 
 ## Runs
 
-### T-20261222-1 · 2026-12-22 · python unittest · repo · 65 of 66, 1 skipped (leak test skipped: no private term list)
-- `bench --parallel`: 14 new tests, plus simulated servers over HTTP with known capacity. One at a time and at best, tok/s in total: 200 and 640 (8 slots, flattening from 4) gave `parallel`, 4 at once; 200 and 400 (2 slots) gave 2 at once; 40 and 44.8 (8 slots) and a single slot gave `serial`; a model 60% on the GPU gave `spill`. Two slots with a true 1.2x and 2x read 1.20x to 1.22x and 1.97x to 2.00x. A model loaded with keep_alive -1 was refused, and with `--force` kept it. Broken replies gave one line and exit 1.
+### T-20261222-1 · 2026-12-22 · python unittest · repo · 62 of 63, 1 skipped (leak test skipped: no private term list)
+- `bench --parallel`: 11 new tests, plus simulated servers over HTTP with known capacity, three runs each. One slot (at 2,3, 1,2,4, 1,3 and 1,7, with `--predict` 16, 32 and 128, with cheap and with costly prompts) gave `serial`, once `noisy`, never `parallel`. Two slots, a true 2x gave 2 at once at 1.90x to 1.99x (1.85x to 1.87x with 16-token answers; with costly prompts and 16-token answers the advice was 4 at once), a true 1.2x gave 1.17x to 1.20x. Eight slots flattening from 4 gave 4 at once in three of three, but level 4 reaches only 92 to 94% of level 8 and the bar is 90%, so 8 can come out too. A true 1.12x gave `serial`; a model 60% on the GPU gave `spill`. A loaded model was refused, and with `--force` kept its keep_alive and context. Broken replies gave one line and exit 1.
 
 ### T-20261115-2 · 2026-11-15 · python unittest · repo · 25/25 (leak test with the private term list)
 

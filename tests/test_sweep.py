@@ -4,15 +4,14 @@ import http.client
 import io
 import json
 import os
+import re
 import sys
 import threading
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "labwright", "scripts"))
-import lw  # noqa: E402
-import lw_bench  # noqa: E402
-import lw_sweep  # noqa: E402
+import lw, lw_bench, lw_sweep  # noqa: E401, E402
 
 REG = {"hosts": [{"name": "a", "services": [{"type": "ollama", "url": "http://fake"}]}]}
 
@@ -24,11 +23,11 @@ class Pool:
         self.slots, self.gpu, self.most, self.warm, self.unload, self.seen = slots, gpu, most, warm, unload, []
         self.loaded = [{"name": m, "size": 100, "size_vram": 100, "context_length": held_ctx} for m in loaded]
 
-    def run_level(self, gen, base, opts, jobs, n):
-        self.seen += [{**base, "prompt": p, "options": {**opts, "num_predict": k}} for p, k in jobs]
+    def run_level(self, gen, base, jobs, n, solo):
+        self.seen += [{**base, "prompt": p, "options": {**base["options"], "num_predict": k}} for p, k in jobs]
         return {"level": n, "jobs": len(jobs), "failed": int(n > self.most), "error": "server busy", "wall_s": 9.0,
                 "out_tokens": sum(k for _, k in jobs), "out_tps": 50.0 * min(n, self.slots), "each_tps": 50.0,
-                "first_median_s": 1.0, "first_worst_s": 1.0}
+                "alone_tps": 50.0, "first_median_s": 1.0, "first_worst_s": 1.0}
 
     def post(self, url, body, timeout=None):
         self.seen.append(body)
@@ -49,25 +48,16 @@ class SweepTest(unittest.TestCase):
             res = lw_sweep.sweep(REG, [model], [1, 2, 4], force=force)
         return res, res["rows"][0], pool.seen
 
-    def test_one_slot_is_serial_and_four_are_parallel(self):
-        res, r, seen = self.sweep(1)
-        self.assertEqual((r["verdict"], r["best"], r["gpu_pct"]), ("serial", 1, 100))
-        self.assertEqual(seen[-1]["keep_alive"], 0)
-        self.assertIn("send one job at a time", lw_sweep.fmt(res))
-        r = self.sweep(4)[1]
-        self.assertEqual((r["verdict"], r["best"], r["rising"], r["gain"]), ("parallel", 4, True, 4.0))
-
     def test_same_mixed_jobs_at_every_level_and_no_repeated_prompt(self):
         _, r, seen = self.sweep(4)
         self.assertEqual(len({(x["jobs"], x["out_tokens"]) for x in r["levels"]}), 1)
         prompts = [b["prompt"] for b in seen if b.get("prompt")]
         self.assertEqual(len({p[:16] for p in prompts}), len(prompts))
         self.assertGreater(len({b["options"]["num_predict"] for b in seen if b.get("prompt")}), 3)
+        self.assertEqual(seen[-1], {"model": "m", "keep_alive": 0})
 
     def test_failed_level_is_shown_and_never_best(self):
-        res, r, _ = self.sweep(4, most=2)
-        self.assertEqual(r["best"], 2)
-        self.assertIn("1 of 8 jobs FAILED: server busy", lw_sweep.fmt(res))
+        self.assertRegex(lw_sweep.fmt(self.sweep(4, most=2)[0]), r"(?s)send 2 at once \(2.00x.*1 of 8 jobs FAILED: server busy")
 
     def test_spill_under_any_spelling_of_the_name(self):
         for name in ("m", "M:latest", "library/m", "registry.ollama.ai/library/m:latest"):
@@ -78,8 +68,7 @@ class SweepTest(unittest.TestCase):
     def test_any_loaded_model_is_refused_the_same_one_too(self):
         for name in ("other:12b", "m:latest"):
             _, r, seen = self.sweep(4, loaded=(name,))
-            self.assertIn("busy: %s loaded" % name, r["error"])
-            self.assertEqual(seen, [])
+            self.assertEqual((r["error"], seen), ("busy: %s loaded (wait, or --force)" % name, []))
 
     def test_force_leaves_a_loaded_copy_as_it_is(self):
         _, r, seen = self.sweep(1, "M", force=True, loaded=("m:latest",))
@@ -87,8 +76,7 @@ class SweepTest(unittest.TestCase):
         self.assertEqual({(b.get("keep_alive"), b["options"]["num_ctx"]) for b in seen}, {(None, 8192)})
         for ctx in (512, None):  # too small for the jobs, or an Ollama that does not say
             _, r, seen = self.sweep(1, force=True, loaded=("m:latest",), held_ctx=ctx)
-            self.assertIn("unload it first", r["error"])
-            self.assertEqual(seen, [])
+            self.assertEqual((r["error"], seen), ("loaded with context %s, too small or unknown: unload it first" % (ctx or 0), []))
 
     def test_a_broken_reply_is_one_line_and_a_finished_run_is_kept(self):
         for e in (http.client.IncompleteRead(b"x"), http.client.BadStatusLine("hi\r\n"), ValueError("x"), OSError("x")):
@@ -99,39 +87,48 @@ class SweepTest(unittest.TestCase):
             with mock.patch.object(lw, "http_get_json", **bad):
                 self.assertRegex(lw_sweep.sweep(REG, ["m"], [1, 2])["rows"][0]["error"], "bad reply|down")
 
+    def simulate(self, slots, levels, predict, para_s):
+        """sweep_model on a virtual clock: `slots` jobs at a time in order, `para_s` s per prompt paragraph, 100 tok/s."""
+        clock, cond, begun = threading.local(), threading.Condition(), {}
 
-class PartsTest(unittest.TestCase):
-    JOBS = [("p%d" % i, 10) for i in range(8)]
+        def stream(url, body, timeout=None):
+            tag, n, i = re.match(r"(\w+ (\d+)) job (\d+)|", body["prompt"]).groups()
+            if not tag:
+                return  # the warm-up
+            n, i, free, plan = int(n), int(i), [0.0] * min(slots, int(n)), []
+            for paras, share in lw_sweep.MIX * max(2, -(-2 * max(levels) // 4)):  # first come, first served
+                begin = min(free)
+                free[free.index(begin)] = end = begin + paras * para_s + round(predict * share) / 100
+                plan.append((begin, begin + paras * para_s, end))
+            rank = sum(job[2] < plan[i][2] for job in plan)
+            with cond:  # end only when the callers that ended before have sent their next job: n in flight
+                begun[tag] = begun.get(tag, 0) + 1
+                cond.notify_all()
+                self.assertTrue(cond.wait_for(lambda: begun[tag] >= min(rank + n, len(plan)), 10))
+            begin, first, clock.now = plan[i]
+            times = [first + x / 100 for x in range(1, body["options"]["num_predict"] + 1)]
+            return {"first_s": first - begin, "times": times, "tokens": len(times), "tps": 100.0, "read_s": first - begin}
+        with mock.patch.object(lw_sweep.time, "perf_counter", lambda: getattr(clock, "now", 0.0)), \
+                mock.patch.object(lw_sweep, "stream", stream), mock.patch.object(lw_bench, "post"), \
+                mock.patch.object(lw, "http_get_json", return_value=({}, None)):
+            r = lw_sweep.sweep_model("u", "m", 4096, levels, predict)
+        self.assertEqual([x["failed"] for x in r["levels"]], [0] * len(levels))
+        return r["verdict"], r["best"], round(r["levels"][-1]["out_tps"] / r["one_tps"], 1)
 
-    def run_level(self, stream, n, jobs=JOBS):
-        def reply(url, body, timeout=None):
-            times = stream(body["prompt"]) or [0]
-            return {"first_s": 0.1, "tokens": body["options"]["num_predict"], "tps": 50.0, "times": times}
-        with mock.patch.object(lw_sweep, "stream", reply):
-            return lw_sweep.run_level("u", {"model": "m"}, {"num_ctx": 4096}, jobs, n)
-
-    def test_n_jobs_really_overlap_and_each_runs_once(self):
-        gate, sent = threading.Barrier(4, timeout=10), []
-        r = self.run_level(lambda prompt: (sent.append(prompt), gate.wait()) and None, 4)  # breaks unless four overlap
-        self.assertEqual((r["failed"], r["out_tokens"], sorted(sent)), (0, 80, [p for p, _ in self.JOBS]))
-
-    def test_only_the_time_with_every_caller_busy_counts(self):
-        gate, clock = threading.Barrier(2, timeout=10), threading.local()
-
-        def stream(prompt):  # one job per caller; the long one speeds up once it runs alone, at 1 s
-            gate.wait()
-            clock.now, times = {"a": (1.0, [0.5, 1.0]), "b": (2.0, [0.5, 1.0, 1.2, 1.4])}[prompt]
-            return times
-        with mock.patch.object(lw_sweep.time, "perf_counter", lambda: getattr(clock, "now", 0.0)):
-            r = self.run_level(stream, 2, [("a", 10), ("b", 40)])
-        self.assertEqual((r["out_tps"], r["out_tokens"]), (30.0, 50))  # 10 + half of 40 in 1 s, not 50 in 2 s
+    def test_one_slot_never_gains_whatever_the_prompts_cost_and_two_do(self):
+        for para_s in (0.001, 0.05, 1.0):
+            for levels in ([1, 2, 3], [1, 2, 4], [1, 7]):
+                self.assertEqual(self.simulate(1, levels, 16, para_s), ("serial", 1, 1.0), (levels, para_s))
+            self.assertEqual(self.simulate(2, [1, 2, 4], 128, para_s / 5), ("parallel", 2, 2.0))
 
     def test_lost_jobs_are_counted(self):
-        def stream(prompt):
-            if prompt in lost:
-                raise ValueError("odd reply") if prompt == "p1" else OSError("reset")
-        for lost, left in ((("p1", "p2"), 60), ([p for p, _ in self.JOBS], None)):
-            r = self.run_level(stream, 2)
+        def stream(url, body, timeout=None):
+            if body["prompt"] in lost:
+                raise ValueError("odd reply") if body["prompt"] == "p1" else OSError("reset")
+            return {"first_s": 0.1, "tokens": 10, "tps": 50.0, "times": [0], "read_s": 0.0}
+        for lost, left in ((("p1", "p2"), 60), (["p%d" % i for i in range(8)], None)):
+            with mock.patch.object(lw_sweep, "stream", stream):
+                r = lw_sweep.run_level("u", {"options": {}}, [("p%d" % i, 10) for i in range(8)], 2, {})
             self.assertEqual((r["failed"], r.get("out_tokens")), (len(lost), left))
             self.assertEqual(lw_sweep.judge([r], r, 100)["verdict"], "failed")
 
@@ -140,12 +137,10 @@ class PartsTest(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(raw)):
             return lw_sweep.stream("http://fake", {"model": "m"})
 
-    def test_answer_or_thinking_starts_the_clock(self):
+    def test_answer_or_thinking_starts_the_clock_and_bad_replies_are_errors(self):
         for field in ("response", "thinking"):
             r = self.reply({field: "x"}, {"done": True, "eval_count": 10, "eval_duration": int(1e9)})
             self.assertEqual((r["tokens"], r["tps"], len(r["times"]), r["first_s"] >= 0), (10, 10.0, 1, True))
-
-    def test_bad_replies_are_errors(self):
         for line, want in (({"response": "x"}, "ended before"), ({"error": "no memory"}, "no memory"), ([1], "not a JSON"),
                            (b"<html>", "Expecting value"), ({"response": "", "done": True, "eval_count": 0}, "no tokens")):
             with self.assertRaisesRegex((OSError, ValueError), want):
@@ -155,9 +150,9 @@ class PartsTest(unittest.TestCase):
         for tps, again, gpu, want in (
                 ((50, 90, 150, 160), 50, 100, ("parallel", 4)),  # the smallest level near the top
                 ((50, 90, 150, 160), 50, None, ("parallel", 4)),  # an unknown GPU share is not a spill
-                ((50, 54, 56, 57), 50, 100, ("serial", 1)), ((50, 90, 95, 95), 80, 100, ("serial", 1)),
-                ((50, 65, 68, 66), 40, 100, ("serial", 1))):
-            rows = [{"level": n, "out_tps": t, "failed": 0} for n, t in zip((1, 2, 4, 8, 1), (*tps, again))]
+                ((50, 54, 56, 57), 50, 100, ("serial", 1)), ((50, 90, 95, 95), 80, 100, ("noisy", None)),
+                ((50, 65, 68, 66), 40, 100, ("serial", 1)), ((0.0, 0.0, 0.0, 0.0), 0.0, 100, ("failed", None))):
+            rows = [{"level": n, "out_tps": t, "alone_tps": 0.0, "failed": 0} for n, t in zip((1, 2, 4, 8, 1), (*tps, again))]
             r = lw_sweep.judge(rows[:4], rows[4], gpu)
             self.assertEqual((r["verdict"], r["best"]), want)
 
