@@ -104,6 +104,8 @@ class LimitsTest(unittest.TestCase):
     def test_counters_that_went_back_or_are_missing(self):
         full = dict.fromkeys(lw.CLOCK_COUNTERS, 5e6)
         self.assertEqual(lw_bench.held_pct(full, dict.fromkeys(lw.CLOCK_COUNTERS, 0.0), 1), {})
+        one = {**dict.fromkeys(lw.CLOCK_COUNTERS, 0.0), "sw_power_cap": 5e6}
+        self.assertEqual(lw_bench.held_pct(one, {**one, "sw_power_cap": 1e6, "sw_thermal_slowdown": 2e6}, 3), {})
         self.assertEqual(lw_bench.held_pct(None, full, 1), {})
         self.assertEqual(lw_bench.held_pct({"sw_power_cap": 0.0}, full, 10), {"power_limit": 50})
         with mock.patch.object(lw, "run_read_cmd", return_value="[N/A], [N/A], 1, [N/A], 3, 4\n"):

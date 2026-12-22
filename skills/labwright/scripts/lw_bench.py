@@ -85,8 +85,10 @@ HELD_PCT = 5  # heat or brake below this share of the run is not worth a word
 
 def held_pct(before: dict | None, after: dict | None, seconds: float) -> dict:
     """Share of the run, in percent, that the driver held the clocks down, per cause. Heat has two counters that can overlap."""
-    share = {c: min(100, round((after[c] - before[c]) / 1e4 / max(seconds, 1e-9)))
-             for c in lw.CLOCK_COUNTERS if c in (before or {}) and after and after.get(c, -1) >= before[c]}  # lower: reset meanwhile, no claim
+    diff = {c: after[c] - before[c] for c in lw.CLOCK_COUNTERS if c in (before or {}) and c in (after or {})}
+    if any(d < 0 for d in diff.values()):
+        return {}  # the driver was reset meanwhile, and a counter that stands at 0 does not show it: no claim
+    share = {c: min(100, round(d / 1e4 / max(seconds, 1e-9))) for c, d in diff.items()}
     heat = [share[c] for c in ("sw_thermal_slowdown", "hw_thermal_slowdown") if c in share]
     out = {"heat": max(heat)} if heat else {}
     return out | {k: share[c] for k, c in (("brake", "hw_power_brake_slowdown"), ("power_limit", "sw_power_cap")) if c in share}
