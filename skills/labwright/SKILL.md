@@ -35,4 +35,4 @@ Neighbours: comfyui-gen runs image and video jobs; local-delegate offloads text 
 
 ## Maintenance
 
-Evergreen unit: follows the Evergreen Protocol in the installed evergreen plugin; see [MAINTENANCE.md](MAINTENANCE.md). Files: [RESEARCH.md](RESEARCH.md), [CHANGELOG.md](CHANGELOG.md), [LEARNINGS.md](LEARNINGS.md), [TESTS.md](TESTS.md), `evals/evals.json`, `evergreen.json`, `harvest.json` (source lessons the cases cite).
+Evergreen unit: follows the Evergreen Protocol in the installed evergreen plugin; see [MAINTENANCE.md](MAINTENANCE.md). Files: [RESEARCH.md](RESEARCH.md), [CHANGELOG.md](CHANGELOG.md), [LEARNINGS.md](LEARNINGS.md) ([archive](LEARNINGS-ARCHIVE.md)), [TESTS.md](TESTS.md), `evals/evals.json`, `evergreen.json`, `harvest.json` (source lessons the cases cite).

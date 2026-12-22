@@ -20,8 +20,10 @@ Python 3.10+, standard library only.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -90,7 +92,7 @@ def floor_gb(reg: dict) -> float:
     return float(reg.get("floor_gb", DEFAULT_FLOOR_GB))
 
 
-HELD_VRAM_GB = 2.0  # idle hosts holding at least this much VRAM say so
+HELD_VRAM_GB = 2.0  # idle hosts holding at least this much VRAM say so; loaded models under it do not make an idle card busy
 
 
 def gpu_busy_pct(reg: dict) -> float:
@@ -161,6 +163,29 @@ def parse_gpu(out: str | None, apps: str | None) -> dict | None:
     return gpu
 
 
+def unload_in_min(expires_at: str | None, now: datetime.datetime | None = None) -> float | None:
+    """Minutes until Ollama unloads a model nobody uses, from /api/ps; None when it is not reported."""
+    text = re.sub(r"\.\d+", "", str(expires_at or "")).replace("Z", "+00:00")  # 7 digits: too many for Python 3.10
+    try:
+        when = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    left = (when - (now or datetime.datetime.now(datetime.timezone.utc))).total_seconds() / 60
+    return round(left, 1) if left > 0 else None
+
+
+def loaded_text(d: dict) -> str:
+    """One loaded model with what waiting for it brings."""
+    left = d.get("unload_in_min")
+    if left is None:
+        return d["name"]
+    if left > 24 * 60:  # keep_alive -1 is a date in the year 2300 or so
+        return "%s (no expiry: waiting does not unload it)" % d["name"]
+    return "%s (unloads in %d min if unused)" % (d["name"], max(1, round(left)))
+
+
 def disk_free_gb(path: str) -> float | None:
     try:
         return round(shutil.disk_usage(path).free / 1024 ** 3, 1)
@@ -203,7 +228,9 @@ def probe_service(svc: dict) -> dict:
             # size_vram < size means Ollama put layers on the CPU, usually because
             # num_ctx grew the KV cache past VRAM; it runs several times slower.
             out["loaded_detail"] = [{"name": m.get("name"), "ctx": m.get("context_length"),
-                                     "gpu_pct": int((m.get("size_vram") or 0) * 100 // m["size"]) if m.get("size") else None}
+                                     "gpu_pct": int((m.get("size_vram") or 0) * 100 // m["size"]) if m.get("size") else None,
+                                     "vram_gb": round(m["size_vram"] / 1024 ** 3, 1) if m.get("size_vram") is not None else None,
+                                     "unload_in_min": unload_in_min(m.get("expires_at"))}
                                     for m in pms]
     else:
         data, err = http_get_json(base + svc.get("health", "/"))
@@ -235,18 +262,30 @@ def host_status(host: dict, reg: dict) -> dict:
     for s in st["services"]:
         if not s["up"]:
             st["reasons"].append("%s down: %s" % (s["type"], s.get("reason")))
-    busy = []
+    busy, busy_by = [], set()
+    gpu = st.get("gpu")
+    calm = bool(gpu) and gpu["util_pct"] < gpu_busy_pct(reg)
     for s in up:
         if s.get("running") or s.get("pending"):
+            busy_by.add("queue")
             busy.append("%s queue %d running, %d pending" % (s["type"], s.get("running", 0), s.get("pending", 0)))
         if s.get("loaded"):
-            busy.append("ollama has loaded: %s" % ", ".join(s["loaded"]))
+            names = ", ".join(map(loaded_text, s["loaded_detail"]))
+            sizes = [d["vram_gb"] for d in s["loaded_detail"]]
+            # A loaded model counts because it takes memory from a render. A small one (embeddings) on a card
+            # that is doing nothing takes none that matters.
+            if calm and None not in sizes and sum(sizes) < HELD_VRAM_GB:
+                st["reasons"].append("ollama holds %s: %.1f GB, too small to count as busy" % (names, sum(sizes)))
+            else:
+                busy_by.add("loaded")
+                busy.append("ollama has loaded: %s" % names)
     split = ["%s %d%% on GPU at ctx=%s" % (d["name"], d["gpu_pct"], d["ctx"])
              for s in up for d in s.get("loaded_detail", []) if d["gpu_pct"] is not None and d["gpu_pct"] < 100]
     st["degraded"] = bool(split)
-    gpu = st.get("gpu")
-    if gpu and gpu["util_pct"] >= gpu_busy_pct(reg):
+    if gpu and not calm:
+        busy_by.add("load")
         busy.append("GPU load %d%% (work outside the queue counts)" % gpu["util_pct"])
+    st["busy_by"] = sorted(busy_by)
     if busy:
         st["state"] = "busy"
         st["reasons"] = busy + st["reasons"]
@@ -376,14 +415,19 @@ def _pick(reg: dict, role: str, model: str | None, vram: float | None,
         if s["state"] == "draining":
             reasons[s["name"]] = "draining: takes no new jobs"
     order = sorted(range(len(capable)), key=lambda i: -float(capable[i].get("speed", 1)))
-    idle = [sts[i] for i in order if sts[i]["state"] == "idle"]
-    busy = [sts[i] for i in order if sts[i]["state"] == "busy" and not sts[i].get("full")]
+    # Ollama takes a text job while a model is loaded; only a render has to wait for that memory.
+    shares = [s for s in sts if role == "llm" and s["state"] == "busy" and s.get("busy_by") == ["loaded"]]
+    idle = [sts[i] for i in order if sts[i]["state"] == "idle"] + [sts[i] for i in order if sts[i] in shares]
+    busy = [sts[i] for i in order if sts[i]["state"] == "busy" and not sts[i].get("full") and sts[i] not in shares]
     full = [sts[i] for i in order if sts[i]["state"] == "busy" and sts[i].get("full")]
     if idle:
         chosen = idle if batch else idle[:1]
         why = "idle" if not batch else "split the batch across every idle capable host"
+        if not batch and chosen[0] in shares:
+            why = "only a loaded model, which a text job can use or replace"
         out = {"action": "run", "hosts": [s["name"] for s in chosen], "why": why, "excluded": reasons}
-        notes = ["%s: idle, %s" % (s["name"], r) for s in chosen for r in s["reasons"] if "VRAM held" in r]
+        notes = ["%s: %s, %s" % (s["name"], "shared" if s in shares else "idle", r) for s in chosen for r in s["reasons"]
+                 if "VRAM held" in r or "ollama has loaded" in r]
         if vram:
             notes += ["%s: only %.1f GB VRAM free now, job needs %.0f GB" % (s["name"], s["vram_free_gb"], vram)
                       for s in chosen if s.get("vram_free_gb", vram) < vram]
