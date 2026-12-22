@@ -617,7 +617,8 @@ def run(a, reg: dict):
         if a.save or a.runs != 3 or a.tol != 0.2:
             raise SystemExit("bench: --save, --runs and --tol belong to the baseline run, not to --parallel")
         import lw_sweep
-        res = lw_sweep.sweep(reg, a.model, lw_sweep.parse_levels(a.parallel), a.host, a.ctx, a.predict, a.force)
+        res = lw_sweep.sweep(reg, a.model, lw_sweep.parse_levels(a.parallel, a.ctx, a.predict),
+                             a.host, a.ctx, a.predict, a.force)
         return res["ok"], res, None if a.json else lw_sweep.fmt(res)
     if a.cmd == "bench":
         import lw_bench

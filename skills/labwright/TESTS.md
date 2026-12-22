@@ -6,8 +6,8 @@ Entry shape: `### T-YYYYMMDD-n · date · harness · env · passed/total`. Newes
 
 ## Runs
 
-### T-20261222-1 · 2026-12-22 · python unittest · repo · 69/70, 1 skipped (leak test skipped: no private term list)
-- `bench --parallel`: 18 new tests, plus two simulated servers over HTTP with known capacity: 40 tok/s per job and 100 in total gave `parallel`, 4 at once; 40 per job and 44 in total gave `serial`.
+### T-20261222-1 · 2026-12-22 · python unittest · repo · 65/66, 1 skipped (leak test skipped: no private term list)
+- `bench --parallel`: 14 new tests, plus four simulated servers over HTTP with known capacity. Per job and in total 40 and 100 tok/s (8 slots) gave `parallel`, 4 at once; 60 and 200 (2 slots) gave 2 at once; 40 and 44 (8 slots) and a single slot gave `serial`.
 
 ### T-20261115-2 · 2026-11-15 · python unittest · repo · 25/25 (leak test with the private term list)
 

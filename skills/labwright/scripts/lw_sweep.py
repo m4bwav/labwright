@@ -1,21 +1,17 @@
 # harvestwright: time-to-first-token https://github.com/patchy631/time-to-first-token tier - 2026-12-22
 """labwright bench --parallel: how many requests at once an Ollama host really serves.
 
-One load level is an anecdote: a server set to one slot takes eight requests and answers
-them one after the other, so the caller gains nothing and most of them only wait. This
-sends the same mixed batch of jobs (short and long prompts, short and long answers) at each
-level N, with N callers that each send their next job when the last one ends, and reports:
+A server set to one slot takes eight requests and answers them one after the other: the
+caller gains nothing and most jobs only wait. This sends the same mixed batch (short and
+long prompts and answers) at each level N, with N callers that each send their next job when
+the last one ends. Per level: output tok/s of the whole host (batch tokens / wall time), the
+wait for the first streamed token, queue included (median and worst; a batch this small has
+no honest p95), and the median decode tok/s of a single job.
 
-- out tok/s: all output tokens of the batch / wall time of the batch (the whole host)
-- first token: seconds from sending a job to its first streamed token, queue wait
-  included, as median and worst (a batch this small has no honest p95)
-- each: median decode tok/s of a single job while the others run
-
-Level 1 runs twice, first and last. The gap between the two is the noise, and a level counts
-as a gain only above the faster level 1 by twice that noise and at least MIN_GAIN.
-Verdicts: `serial` (no level gains: send one at a time), `parallel` (send `best` at once:
-the smallest level within KNEE of the top one), `spill` (the model is not 100% on the GPU;
-Ollama multiplies num_ctx by its slots) and `failed` (a level-1 job failed).
+Level 1 runs first and last; the gap is the noise. A level gains only when it beats the
+faster level 1 by twice that noise and by MIN_GAIN. Verdicts: `serial` (send one at a time),
+`parallel` (send `best`, the smallest level within KNEE of the top), `spill` (not 100% on
+the GPU: Ollama multiplies num_ctx by its slots), `failed` (no usable comparison).
 
 Like bench it loads the model, unloads it after, and refuses while another model is loaded.
 A model that was loaded before the run stays loaded: another job may be using it.
@@ -40,24 +36,18 @@ MIX = ((2, 1.0), (12, 0.25), (6, 0.5), (12, 1.0))
 ASK = "\nWrite a long, detailed essay about the log policy above. Do not stop early."
 
 
-def parse_levels(text: str) -> list[int]:
-    """'1,2,4' -> [1, 2, 4]; sorted, no repeats, level 1 always in."""
+def parse_levels(text: str, ctx: int = 4096, predict: int = 128) -> list[int]:
+    """'1,2,4' -> [1, 2, 4]; sorted, no repeats, level 1 always in. Refuses sizes no job fits."""
     try:
-        levels = {int(x) for x in text.split(",")}
+        levels = sorted({int(x) for x in text.split(",")} | {1})
     except ValueError:
         raise SystemExit("bench: --parallel wants whole numbers such as 1,2,4, not %r" % text) from None
-    if min(levels) < 1 or max(levels) > MAX_LEVEL:
-        raise SystemExit("bench: --parallel levels must be 1 to %d" % MAX_LEVEL)
-    if levels == {1}:
-        raise SystemExit("bench: --parallel needs a level above 1 to compare with, such as 1,2,4")
-    return sorted(levels | {1})
-
-
-def check_sizes(ctx: int, predict: int) -> None:
-    if predict < 8:
-        raise SystemExit("bench: --parallel needs --predict 8 or more")
-    if ctx < PROMPT_ROOM + predict:
-        raise SystemExit("bench: --ctx %d is too small for the longest job; use %d or more" % (ctx, PROMPT_ROOM + predict))
+    if levels[0] < 1 or not 1 < levels[-1] <= MAX_LEVEL:
+        raise SystemExit("bench: --parallel levels must be 1 to %d, with one above 1" % MAX_LEVEL)
+    if predict < 8 or ctx < PROMPT_ROOM + predict:
+        raise SystemExit("bench: --parallel needs --predict 8 or more and --ctx %d or more"
+                         % (PROMPT_ROOM + max(predict, 8)))
+    return levels
 
 
 def full_name(model: str) -> str:
@@ -66,7 +56,7 @@ def full_name(model: str) -> str:
 
 
 def stream(url: str, body: dict, timeout: float = 600.0) -> dict:
-    """One streamed /api/generate: {first_s, tokens, tps}. Raises OSError on any failure."""
+    """One streamed /api/generate: {first_s, tokens, tps}. Raises OSError or ValueError on any failure."""
     req = urllib.request.Request(url, data=json.dumps({**body, "stream": True}).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
     t0, first = time.perf_counter(), None
@@ -74,10 +64,7 @@ def stream(url: str, body: dict, timeout: float = 600.0) -> dict:
         for line in r:
             if not line.strip():
                 continue
-            try:
-                d = json.loads(line)
-            except ValueError:
-                raise OSError("reply is not JSON lines") from None
+            d = json.loads(line)
             if d.get("error"):
                 raise OSError(d["error"])
             if first is None and (d.get("response") or d.get("thinking")):
@@ -92,11 +79,9 @@ def stream(url: str, body: dict, timeout: float = 600.0) -> dict:
 
 def jobs_for(count: int, predict: int, tag: str) -> list[tuple[str, int]]:
     """(prompt, num_predict) per job; the tag up front defeats the prefix cache."""
-    out = []
-    for i in range(count):
-        paras, share = MIX[i % len(MIX)]
-        out.append(("%s job %d.\n%s%s" % (tag, i, lw_bench.PARA * paras, ASK), max(1, round(predict * share))))
-    return out
+    mix = [MIX[i % len(MIX)] for i in range(count)]
+    return [("%s job %d.\n%s%s" % (tag, i, lw_bench.PARA * paras, ASK), max(1, round(predict * share)))
+            for i, (paras, share) in enumerate(mix)]
 
 
 def run_level(gen: str, base: dict, opts: dict, jobs: list[tuple[str, int]], n: int) -> dict:
@@ -123,9 +108,7 @@ def run_level(gen: str, base: dict, opts: dict, jobs: list[tuple[str, int]], n: 
     for t in threads:
         t.join()
     wall = max(time.perf_counter() - t0, 1e-9)
-    row = {"level": n, "jobs": len(jobs), "failed": len(errors), "wall_s": round(wall, 2)}
-    if errors:
-        row["error"] = errors[0]
+    row = {"level": n, "jobs": len(jobs), "failed": len(errors), "error": (errors or [None])[0], "wall_s": round(wall, 2)}
     if done:
         firsts = [r["first_s"] for r in done]
         tokens = sum(r["tokens"] for r in done)
@@ -139,9 +122,8 @@ def judge(levels: list[dict], again: dict, gpu: int | None) -> dict:
     """Verdict from the level rows (level 1 first) and the second level-1 run."""
     if levels[0]["failed"] or again["failed"]:
         return {"verdict": "failed", "best": None}
-    a, b = levels[0]["out_tps"], again["out_tps"]
-    one = max(a, b)
-    noise = abs(a - b) / one if one else 0.0
+    low, one = sorted((levels[0]["out_tps"], again["out_tps"]))
+    noise = (one - low) / one if one else 0.0
     out = {"noise_pct": round(100 * noise), "one_tps": one}
     if gpu is not None and gpu < 100:
         return {**out, "verdict": "spill", "best": None}
@@ -160,20 +142,16 @@ def sweep_model(url: str, model: str, ctx: int, levels: list[int], predict: int,
     gen = url + "/api/generate"
     base = {"model": model, "keep_alive": "5m"}
     opts = {"num_ctx": ctx, "temperature": 0, "seed": 1}
-    count = 2 * max(levels)
-    count += -count % len(MIX)  # whole mixes, the same jobs at every level
+    count = -(-2 * max(levels) // len(MIX)) * len(MIX)  # whole mixes, the same jobs at every level
     try:
         stream(gen, {**base, "prompt": "Warm up.", "options": {**opts, "num_predict": 8}})
         rows = [run_level(gen, base, opts, jobs_for(count, predict, "Level %d" % n), n) for n in levels]
         again = run_level(gen, base, opts, jobs_for(count, predict, "Again 1"), 1)
         ps, _ = lw.http_get_json(url + "/api/ps")
-        gpu, others = None, []
-        for m in (ps or {}).get("models") or []:
-            if m.get("name") == full_name(model):
-                gpu = round(100 * (m.get("size_vram") or 0) / m["size"]) if m.get("size") else None
-            else:
-                others.append(m.get("name"))
-    except OSError as e:
+        now = {m.get("name"): m for m in (ps or {}).get("models") or []}
+        m = now.pop(full_name(model), {})
+        gpu = round(100 * (m.get("size_vram") or 0) / m["size"]) if m.get("size") else None
+    except (OSError, ValueError) as e:
         return {"model": model, "error": str(e)}
     finally:
         if not keep:
@@ -182,14 +160,12 @@ def sweep_model(url: str, model: str, ctx: int, levels: list[int], predict: int,
             except OSError:
                 pass
     return {"model": model, "ctx": ctx, "predict": predict, "gpu_pct": gpu, "levels": rows, "again": again,
-            "others_loaded": others, **judge(rows, again, gpu)}
+            "others_loaded": list(now), **judge(rows, again, gpu)}
 
 
 def sweep(reg: dict, models: list[str], levels: list[int], host: str | None = None, ctx: int = 4096,
           predict: int = 128, force: bool = False) -> dict:
-    check_sizes(ctx, predict)
     rows = []
-    mine = {full_name(m) for m in models}
     for h in reg.get("hosts", []):
         if host and h.get("name") != host:
             continue
@@ -198,46 +174,38 @@ def sweep(reg: dict, models: list[str], levels: list[int], host: str | None = No
                 continue
             url = svc["url"].rstrip("/")
             ps, err = lw.http_get_json(url + "/api/ps")
-            busy = [m.get("name") for m in (ps or {}).get("models") or [] if m.get("name") not in mine]
+            loaded = {m.get("name") for m in (ps or {}).get("models") or []}
+            busy = sorted(map(str, loaded - {full_name(m) for m in models}))
             if err or (busy and not force):
                 rows.append({"host": h.get("name"),
-                             "error": err or "busy: %s loaded (wait, or --force)" % ", ".join(map(str, busy))})
+                             "error": err or "busy: %s loaded (wait, or --force)" % ", ".join(busy)})
                 continue
-            loaded = {m.get("name") for m in (ps or {}).get("models") or []}
             rows += [{"host": h.get("name"), **sweep_model(url, m, ctx, levels, predict, full_name(m) in loaded)}
                      for m in models]
-    ok = bool(rows) and all(r.get("verdict") in ("serial", "parallel") for r in rows)
-    return {"ok": ok, "ctx": ctx, "rows": rows}
-
-
-def advice(r: dict) -> str:
-    v = r["verdict"]
-    if v == "serial":
-        return "serial: send one job at a time, more at once gains nothing"
-    if v == "parallel":
-        return "parallel: send %d at once (%.2fx one at a time)%s" % (
-            r["best"], r["gain"], "; still rising, try a higher level" if r["rising"] else "")
-    if v == "spill":
-        return "spill: the model is %s%% on the GPU, lower --ctx and run again" % r["gpu_pct"]
-    return "failed: no usable comparison, see the failed jobs"
+    return {"ok": bool(rows) and all(r.get("verdict") in ("serial", "parallel") for r in rows), "ctx": ctx, "rows": rows}
 
 
 def fmt(res: dict) -> str:
     if not res["rows"]:
         return "bench: no Ollama service matched"
+    say = {"serial": "send one job at a time, more at once gains nothing", "failed": "see the failed jobs",
+           "spill": "part of the model is off the GPU, lower --ctx and run again"}
     lines = []
     for r in res["rows"]:
         if "error" in r:
             lines.append("%s %s: %s" % (r["host"], r.get("model", ""), r["error"]))
             continue
+        advice = say.get(r["verdict"]) or "send %d at once (%.2fx one at a time)%s" % (
+            r["best"], r["gain"], "; still rising, try a higher level" if r["rising"] else "")
         noise = "" if "noise_pct" not in r else ", noise %d%%" % r["noise_pct"]
-        lines.append("%s %s ctx=%d gpu=%s%s -> %s" % (
-            r["host"], r["model"], r["ctx"], "?" if r["gpu_pct"] is None else "%d%%" % r["gpu_pct"], noise, advice(r)))
+        lines.append("%s %s ctx=%d gpu=%s%s -> %s: %s" % (
+            r["host"], r["model"], r["ctx"], "?" if r["gpu_pct"] is None else "%d%%" % r["gpu_pct"], noise,
+            r["verdict"], advice))
         for name, x in [(str(x["level"]), x) for x in r["levels"]] + [("1 again", r["again"])]:
             text = "  at once %-7s" % name
             if "out_tps" in x:
-                text += " %7.1f out tok/s, first token %.2f s median, %.2f s worst, each %.1f tok/s (%d tokens, %d jobs, %.1f s)" % (
-                    x["out_tps"], x["first_median_s"], x["first_worst_s"], x["each_tps"], x["out_tokens"], x["jobs"], x["wall_s"])
+                text += (" %(out_tps)7.1f out tok/s, first token %(first_median_s).2f s median, %(first_worst_s).2f s worst, "
+                         "each %(each_tps).1f tok/s (%(out_tokens)d tokens, %(jobs)d jobs, %(wall_s).1f s)" % x)
             if x["failed"]:
                 text += " %d of %d jobs FAILED: %s" % (x["failed"], x["jobs"], x["error"])
             lines.append(text)
