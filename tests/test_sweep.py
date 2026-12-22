@@ -48,15 +48,13 @@ class SweepTest(unittest.TestCase):
             res = lw_sweep.sweep(REG, [model], [1, 2, 4], force=force)
         return res, res["rows"][0], pool.seen
 
-    def test_same_mixed_jobs_at_every_level_and_no_repeated_prompt(self):
+    def test_same_mixed_jobs_no_repeated_prompt_and_a_failed_level_is_never_best(self):
         _, r, seen = self.sweep(4)
         self.assertEqual(len({(x["jobs"], x["out_tokens"]) for x in r["levels"]}), 1)
         prompts = [b["prompt"] for b in seen if b.get("prompt")]
         self.assertEqual(len({p[:16] for p in prompts}), len(prompts))
         self.assertGreater(len({b["options"]["num_predict"] for b in seen if b.get("prompt")}), 3)
         self.assertEqual(seen[-1], {"model": "m", "keep_alive": 0})
-
-    def test_failed_level_is_shown_and_never_best(self):
         self.assertRegex(lw_sweep.fmt(self.sweep(4, most=2)[0]), r"(?s)send 2 at once \(2.00x.*1 of 8 jobs FAILED: server busy")
 
     def test_spill_under_any_spelling_of_the_name(self):
@@ -65,12 +63,10 @@ class SweepTest(unittest.TestCase):
             self.assertEqual((r["verdict"], r["gpu_pct"], r["others_loaded"]), ("spill", 60, []))
         self.assertNotEqual(lw_sweep.full_name("me/m"), lw_sweep.full_name("m"))
 
-    def test_any_loaded_model_is_refused_the_same_one_too(self):
+    def test_any_loaded_model_is_refused_and_force_leaves_the_same_one_as_it_is(self):
         for name in ("other:12b", "m:latest"):
             _, r, seen = self.sweep(4, loaded=(name,))
             self.assertEqual((r["error"], seen), ("busy: %s loaded (wait, or --force)" % name, []))
-
-    def test_force_leaves_a_loaded_copy_as_it_is(self):
         _, r, seen = self.sweep(1, "M", force=True, loaded=("m:latest",))
         self.assertEqual((r["verdict"], r["ctx"]), ("serial", 8192))
         self.assertEqual({(b.get("keep_alive"), b["options"]["num_ctx"]) for b in seen}, {(None, 8192)})
@@ -145,11 +141,14 @@ class SweepTest(unittest.TestCase):
                            (b"<html>", "Expecting value"), ({"response": "", "done": True, "eval_count": 0}, "no tokens")):
             with self.assertRaisesRegex((OSError, ValueError), want):
                 self.reply(line)
+        for decode, read in ((None, 5), (0, 5), (-5, 5), (5, None), (5, 0), (5, -5)):
+            with self.assertRaisesRegex(OSError, "no usable"):
+                self.reply({"response": "x"}, {"done": True, "eval_count": 9, "eval_duration": decode, "prompt_eval_count": 9, "prompt_eval_duration": read})
+        self.reply({"response": "x"}, {"done": True, "eval_count": 1, "eval_duration": 5, "prompt_eval_count": 9, "prompt_eval_cached_count": 9})
 
     def test_knee_small_gain_and_noise(self):
         for tps, again, gpu, want in (
-                ((50, 90, 150, 160), 50, 100, ("parallel", 4)),  # the smallest level near the top
-                ((50, 90, 150, 160), 50, None, ("parallel", 4)),  # an unknown GPU share is not a spill
+                ((50, 90, 150, 160), 50, 100, ("parallel", 4)), ((50, 90, 150, 160), 50, None, ("parallel", 4)),
                 ((50, 54, 56, 57), 50, 100, ("serial", 1)), ((50, 90, 95, 95), 80, 100, ("noisy", None)),
                 ((50, 65, 68, 66), 40, 100, ("serial", 1)), ((0.0, 0.0, 0.0, 0.0), 0.0, 100, ("failed", None))):
             rows = [{"level": n, "out_tps": t, "alone_tps": 0.0, "failed": 0} for n, t in zip((1, 2, 4, 8, 1), (*tps, again))]

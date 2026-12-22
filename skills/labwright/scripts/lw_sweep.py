@@ -1,21 +1,21 @@
 # harvestwright: time-to-first-token https://github.com/patchy631/time-to-first-token tier - 2026-12-22
 """labwright bench --parallel: how many requests at once an Ollama host really serves.
 
-A server set to one slot only queues the rest. This sends the same mixed batch at each level N, with
-N callers that each send their next job when the last one ends. Only the time while all N are busy
-counts. The jobs done by then are not the whole mix, so each is weighed by the time the server says
-it worked on it at level 1 (`alone_s`): one slot at a steady speed then reads 1.0x at most, whatever
-its prompts cost and however long the pauses between jobs are. A level gains only when it beats 1.0x
-by MIN_GAIN and by twice the gap (the noise) between two runs of level 1, first and last. Pauses, and
-prompts still being read when the time ends, make a gain read too low, so a small one can be missed:
-a false one would be worse. Verdicts: `serial`, `parallel` (send `best`, the smallest level within
-KNEE of the top), `spill` (not 100% on the GPU: Ollama multiplies num_ctx by its slots), `noisy` (no
-gain, noise over MAX_NOISE), `failed`.
+This sends the same mixed batch at each level N, with N callers that each send their next job when
+the last one ends. Only the time while all N are busy counts. The jobs done by then are not the whole
+mix, so each is weighed by the time the server says it worked on it at level 1 (`alone_s`): if those
+times are true, one slot at a steady speed reads 1.0x at most. A reply with no decode time, or no
+prompt time for uncached prompt tokens, is an error; a cached or uncounted prompt takes 0 s.
 
-It loads the model, unloads it after, and refuses while any model is loaded, this one included:
-Ollama does not say whether a job is using it. With --force a loaded copy keeps its context (sent
-as num_ctx instead of --ctx, since a change reloads it) and its keep_alive (none is sent, so
-Ollama keeps the old one and counts it from the last request), and is not unloaded.
+A level gains only when it beats 1.0x by MIN_GAIN and by twice the gap (the noise) between a first and
+a last run of level 1. Pauses between jobs, and prompts still being read when the time ends, make it
+read low: a gain near 1.2x can be missed, more so with short answers, but a false one would be worse.
+Verdicts: `serial`, `parallel` (send `best`, the smallest level within KNEE of the top), `spill` (not
+100% on the GPU: Ollama multiplies num_ctx by its slots), `noisy` (over MAX_NOISE), `failed`.
+
+It loads the model, unloads it after, and refuses while any model is loaded, this one included: a job
+may be using it. With --force a loaded copy keeps its context (sent as num_ctx instead of --ctx) and
+its keep_alive (none is sent; Ollama counts the old one from the last request), and is not unloaded.
 """
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ import lw_bench
 MIN_GAIN = 0.15  # a level must beat one-at-a-time by this share before it counts
 KNEE = 0.9       # the smallest level that reaches this share of the best throughput wins
 MAX_NOISE = 0.3  # above this, "no gain" cannot be told
-MAX_LEVEL = 64
 PROMPT_ROOM = 1000  # tokens to leave for the longest prompt (about 750)
 # (paragraphs of prompt, share of --predict): uniform lengths would hide the waiting
 MIX = ((6, 0.5), (2, 1.0), (12, 0.25), (12, 1.0))
@@ -46,8 +45,8 @@ def parse_levels(text: str, ctx: int = 4096, predict: int = 128) -> list[int]:
         levels = sorted({int(x) for x in text.split(",")} | {1})
     except ValueError:
         levels = [0]
-    if levels[0] < 1 or not 1 < levels[-1] <= MAX_LEVEL:
-        raise SystemExit("bench: --parallel wants levels 1 to %d with one above 1, as 1,2,4, not %r" % (MAX_LEVEL, text))
+    if levels[0] < 1 or not 1 < levels[-1] <= 64:
+        raise SystemExit("bench: --parallel wants levels 1 to 64 with one above 1, as 1,2,4, not %r" % text)
     if predict < 8 or ctx < PROMPT_ROOM + predict:
         raise SystemExit("bench: --parallel needs --predict 8+ and --ctx %d+" % (PROMPT_ROOM + max(predict, 8)))
     return levels
@@ -88,8 +87,11 @@ def stream(url: str, body: dict, timeout: float = 600.0) -> dict:
             if d.get("done"):
                 if not times or not d.get("eval_count"):
                     raise OSError("the model returned no tokens")
-                return {"first_s": times[0] - t0, "times": times, "tokens": d["eval_count"], "tps": lw_bench.rates(d)[0],
-                        "read_s": (d.get("prompt_eval_duration") or 0) / 1e9}
+                read, decode = d.get("prompt_eval_duration") or 0, d.get("eval_duration") or 0
+                fresh = (d.get("prompt_eval_count") or 0) - (d.get("prompt_eval_cached_count") or 0)
+                if decode <= 0 or read < 0 or (fresh > 0 and not read):
+                    raise OSError("the server reported no usable prompt_eval_duration or eval_duration")
+                return {"first_s": times[0] - t0, "times": times, "tokens": d["eval_count"], "tps": lw_bench.rates(d)[0], "read_s": read / 1e9}
     raise OSError("the stream ended before the reply was done")
 
 
@@ -156,9 +158,8 @@ def judge(levels: list[dict], again: dict, gpu: int | None) -> dict:
 
 
 def sweep_model(url: str, model: str, ctx: int, levels: list[int], predict: int, held: dict | None = None) -> dict:
-    """`held` is the /api/ps row of a copy loaded before the run: use it as it is and leave it."""
     gen, solo = url + "/api/generate", {}
-    ctx = held.get("context_length") or 0 if held else ctx
+    ctx = held.get("context_length") or 0 if held else ctx  # held: the /api/ps row of a copy loaded before the run
     if ctx < PROMPT_ROOM + predict:
         return {"model": model, "error": "loaded with context %s, too small or unknown: unload it first" % ctx}
     base = {"model": model, "options": {"num_ctx": ctx, "temperature": 0, "seed": 1}, **({} if held else {"keep_alive": "5m"})}
