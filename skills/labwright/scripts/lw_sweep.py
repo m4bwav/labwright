@@ -18,6 +18,7 @@ the smallest level within KNEE of the top one), `spill` (the model is not 100% o
 Ollama multiplies num_ctx by its slots) and `failed` (a level-1 job failed).
 
 Like bench it loads the model, unloads it after, and refuses while another model is loaded.
+A model that was loaded before the run stays loaded: another job may be using it.
 """
 from __future__ import annotations
 
@@ -155,7 +156,7 @@ def judge(levels: list[dict], again: dict, gpu: int | None) -> dict:
             "rising": best["level"] == levels[-1]["level"]}
 
 
-def sweep_model(url: str, model: str, ctx: int, levels: list[int], predict: int) -> dict:
+def sweep_model(url: str, model: str, ctx: int, levels: list[int], predict: int, keep: bool = False) -> dict:
     gen = url + "/api/generate"
     base = {"model": model, "keep_alive": "5m"}
     opts = {"num_ctx": ctx, "temperature": 0, "seed": 1}
@@ -175,10 +176,11 @@ def sweep_model(url: str, model: str, ctx: int, levels: list[int], predict: int)
     except OSError as e:
         return {"model": model, "error": str(e)}
     finally:
-        try:
-            lw_bench.post(gen, {"model": model, "keep_alive": 0}, timeout=60)
-        except OSError:
-            pass
+        if not keep:
+            try:
+                lw_bench.post(gen, {"model": model, "keep_alive": 0}, timeout=60)
+            except OSError:
+                pass
     return {"model": model, "ctx": ctx, "predict": predict, "gpu_pct": gpu, "levels": rows, "again": again,
             "others_loaded": others, **judge(rows, again, gpu)}
 
@@ -201,7 +203,9 @@ def sweep(reg: dict, models: list[str], levels: list[int], host: str | None = No
                 rows.append({"host": h.get("name"),
                              "error": err or "busy: %s loaded (wait, or --force)" % ", ".join(map(str, busy))})
                 continue
-            rows += [{"host": h.get("name"), **sweep_model(url, m, ctx, levels, predict)} for m in models]
+            loaded = {m.get("name") for m in (ps or {}).get("models") or []}
+            rows += [{"host": h.get("name"), **sweep_model(url, m, ctx, levels, predict, full_name(m) in loaded)}
+                     for m in models]
     ok = bool(rows) and all(r.get("verdict") in ("serial", "parallel") for r in rows)
     return {"ok": ok, "ctx": ctx, "rows": rows}
 
@@ -209,7 +213,7 @@ def sweep(reg: dict, models: list[str], levels: list[int], host: str | None = No
 def advice(r: dict) -> str:
     v = r["verdict"]
     if v == "serial":
-        return "serial: send one job at a time, more at once only wait"
+        return "serial: send one job at a time, more at once gains nothing"
     if v == "parallel":
         return "parallel: send %d at once (%.2fx one at a time)%s" % (
             r["best"], r["gain"], "; still rising, try a higher level" if r["rising"] else "")

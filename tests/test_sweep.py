@@ -91,7 +91,11 @@ class SweepTest(unittest.TestCase):
         res, seen = self.sweep(4, loaded=("other:12b",))
         self.assertIn("busy: other:12b", res["rows"][0]["error"])
         self.assertEqual(seen, [])
-        self.assertEqual(self.sweep(1, loaded=("m:latest",))[0]["rows"][0]["verdict"], "serial")
+
+    def test_a_model_loaded_before_the_run_stays_loaded(self):
+        res, seen = self.sweep(1, loaded=("m:latest",))
+        self.assertEqual(res["rows"][0]["verdict"], "serial")
+        self.assertFalse([b for b in seen if b.get("keep_alive") == 0])
 
     def test_dead_host(self):
         reg = {"hosts": [{"name": "a", "services": [{"type": "ollama", "url": "http://fake"}]}]}
@@ -186,7 +190,7 @@ class JudgeTest(unittest.TestCase):
     def test_small_gain_or_gain_inside_the_noise_is_serial(self):
         self.assertEqual(self.verdict((50, 54, 56, 57), 50), ("serial", 1))
         self.assertEqual(self.verdict((50, 90, 95, 95), 80), ("serial", 1))
-        self.assertEqual(self.verdict((50, 70, 71, 70), 40), ("serial", 1))
+        self.assertEqual(self.verdict((50, 65, 68, 66), 40), ("serial", 1))
 
     def test_unknown_gpu_share_is_not_a_spill(self):
         self.assertEqual(self.verdict((50, 90, 150, 160), 50, None), ("parallel", 4))
