@@ -20,7 +20,7 @@ Tests: `evals/evals.json` holds trigger cases and decoys, action cases with name
 
 Setup by hand (no plugin): read SETUP.md's Needs table, check each need, tell the user what is missing and what it is for, install what needs no admin rights, account or secret after saying so, give exact steps for the rest, re-check, then add the recipe that worked under its `### <id>` as `- <os or harness>: <how> (verified <date> on <os>/<harness>)` and a row to Environments met. Access needs (a database, telemetry, a cloud role) are checked by a read-only probe; walk the user through getting them, draft the request for them to send, never grant access yourself, and log each try in the Attempts table.
 
-Interval by hand, with current interval I and magnitude m: contradiction → I = tier min; m ≥ 0.6 → I ÷ 2; 0.3 ≤ m < 0.6 → I ÷ 1.5; 0 < m < 0.3 → unchanged; m = 0 → I × 1.25. Clamp to the tier (min/max days: live 0.25/3 · fast 3/21 · moderate 14/90 · slow 60/365 · glacial 270/900 · code 7/90 · none: no research). Set `last_checked` to today, `next_due` = today + I, clear `contradiction`, append `{date, m, interval_after, note}` to `history`.
+Interval by hand, with current interval I and magnitude m: contradiction → I = tier min; otherwise a check a day or more late (an hour for `live`) starts from I = the days since `last_checked`, at most twice the old I; m ≥ 0.6 → I ÷ 2; 0.3 ≤ m < 0.6 → I ÷ 1.5; 0 < m < 0.3 → unchanged; m = 0 → I × 1.25. Clamp to the tier (min/max days: live 0.25/3 · fast 3/21 · moderate 14/90 · slow 60/365 · glacial 270/900 · code 7/90 · none: no research). Set `last_checked` to today, `next_due` = today + I, clear `contradiction`, append `{date, m, interval_after, note}` to `history`.
 
 ## Installed copies
 
