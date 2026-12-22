@@ -1,44 +1,54 @@
 {
   "evergreen": "1.0",
   "name": "labwright",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "kind": "skill",
   "main": "SKILL.md",
   "files": {
     "research": "RESEARCH.md",
     "changelog": "CHANGELOG.md",
     "learnings": "LEARNINGS.md",
-    "tests": "TESTS.md"
+    "tests": "TESTS.md",
+    "learnings_archive": "LEARNINGS-ARCHIVE.md"
   },
   "protocol": "plugin",
   "source": null,
   "topic": "Local AI model servers as a pool: ComfyUI and Ollama read APIs, nvidia-smi queries, disk placement",
-  "tier": "volatile",
-  "interval_days": 30,
-  "last_checked": "2026-11-15",
-  "next_due": "2026-12-15",
-  "verify_at_use": true,
+  "tier": "moderate",
+  "interval_days": 20.0,
+  "last_checked": "2026-12-22",
+  "next_due": "2027-01-09",
+  "verify_at_use": false,
   "volatile_claims": [
     {
-      "claim": "ComfyUI /system_stats, /queue and /models are GET endpoints with the shapes lw.py parses",
-      "checked": "2026-11-15",
-      "recheck_days": 30,
-      "repro": "lw.py status --json",
-      "verify_at_use": true
+      "claim": "ComfyUI /system_stats, /queue and /models are GET endpoints with the shapes lw.py parses; devices[0] is the main card",
+      "checked": "2026-12-22",
+      "recheck_days": 60,
+      "repro": "lw.py --json status"
     },
     {
-      "claim": "Ollama /api/tags and /api/ps list installed and loaded models",
-      "checked": "2026-11-15",
-      "recheck_days": 30,
-      "repro": "lw.py status --json",
-      "verify_at_use": true
+      "claim": "Ollama /api/tags lists installed models and /api/ps loaded ones with size, size_vram, context_length and expires_at; neither says whether a model is in use",
+      "checked": "2026-12-22",
+      "recheck_days": 60,
+      "repro": "lw.py --json status while a model is loaded"
     },
     {
       "claim": "ComfyUI /system_stats reports no free disk",
-      "checked": "2026-11-15",
-      "recheck_days": 60,
-      "repro": "GET /system_stats",
-      "verify_at_use": true
+      "checked": "2026-12-22",
+      "recheck_days": 90,
+      "repro": "GET /system_stats"
+    },
+    {
+      "claim": "ComfyUI 0.47 and later put server_boot_id in /features, new at every start",
+      "checked": "2026-12-22",
+      "recheck_days": 120,
+      "repro": "GET /features"
+    },
+    {
+      "claim": "Ollama's conversation cache on Apple silicon uses up to 10% of the disk by default (0.40.22 and later)",
+      "checked": "2026-12-22",
+      "recheck_days": 90,
+      "repro": "docs.ollama.com/faq, MLX conversation cache"
     }
   ],
   "contradiction": null,
@@ -55,12 +65,18 @@
       "m": null,
       "interval_after": 30,
       "note": "created"
+    },
+    {
+      "date": "2026-12-22",
+      "m": 0.3,
+      "interval_after": 20.0,
+      "note": "endpoints hold on ComfyUI 0.49.0 and Ollama 0.40.25; small loaded models no longer count as busy; server_boot_id, disk cache on Apple silicon"
     }
   ],
   "counts": {
     "learnings": 14,
     "changes": 1,
-    "research": 1,
+    "research": 2,
     "tests": 2
   },
   "consolidate_every": 25,

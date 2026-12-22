@@ -2,11 +2,11 @@
 
 | Server | Endpoints | Used for |
 |---|---|---|
-| ComfyUI | `/system_stats` | up, device name, VRAM |
+| ComfyUI | `/system_stats` | up, device name, VRAM. `devices` lists every card, the main one first; lw.py reads that one |
 | ComfyUI | `/queue` | running and pending counts |
 | ComfyUI | `/models`, `/models/<folder>` | inventory for `where` |
 | Ollama | `/api/tags` | up, model tags |
-| Ollama | `/api/ps` | loaded models |
+| Ollama | `/api/ps` | loaded models: `size` against `size_vram` (the share on the GPU), `context_length`, `expires_at` |
 | local | `nvidia-smi --query-gpu`, `--query-compute-apps` | load, memory, processes |
 | local | `nvidia-smi --query-gpu` temperature.gpu, power.draw | `temp_c`, `power_w` in status (skipped when [N/A]) |
 | local | `nvidia-smi --query-gpu` power.limit, power.default_limit | doctor: a limit under the default |

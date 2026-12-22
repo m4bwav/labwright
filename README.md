@@ -4,7 +4,7 @@
 
 Your local AI servers (ComfyUI, Ollama and similar) as one pool an agent can read: which host is up, idle or busy, where a model lives, which host should take a job (or which one to queue behind), and which drive can take a download while keeping a free-space floor.
 
-It only reads. `lw.py` sends HTTP GET requests and runs local read commands (`nvidia-smi` queries, disk usage). It never submits, cancels, unloads, restarts or downloads anything; the agent or another plugin runs the job.
+It reads: HTTP GET requests and local read commands (`nvidia-smi` queries, disk usage). It never submits, cancels, restarts or downloads anything; the agent or another plugin runs the job. Two commands do more, and only when you ask for them: `free --apply` unloads models when nothing else is running, and `bench` loads a model, measures it and unloads it.
 
 ## Install
 
@@ -32,6 +32,9 @@ python skills/labwright/scripts/lw.py doctor
 | `where <model>` | which host has a checkpoint, LoRA or Ollama tag |
 | `pick --role R [--model M] [--vram GB] [--batch]` | the idle host (or every idle host for a batch), or which busy host to queue behind |
 | `place --size GB [--role R]` | which stores keep the floor after a download |
+| `kvfit [MODEL...]` | the largest context an Ollama model can have and still stay on the GPU |
+| `bench MODEL...` | tokens per second against a stored baseline: is this host slower than it was |
+| `free --host H [--apply]` | whether it is safe to unload the models on a local host, and with `--apply` does it |
 | `doctor` | status plus drift between the registry and what the probes see |
 
 ## Private notes
