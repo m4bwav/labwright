@@ -6,6 +6,11 @@ Every change to [SKILL.md](SKILL.md) and the scripts, with the reason. Newest fi
 <!-- harvestwright: al-kv-cache https://insiderllm.com/guides/kv-cache-optimization-guide/ tier - 2026-12-03 -->
 <!-- harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03 -->
 
+### C-20261222-2 · 2026-12-22 · 0.7.3 · the help explains every command
+- because: an agent that starts with `lw.py --help` saw 9 names and had to guess, or read the whole skill.
+- files: skills/labwright/scripts/lw.py, tests/test_help.py (new), version fields
+- `lw.py --help` says what each of its 9 commands does. Six of the nine had only their name there.
+
 ### C-20261222-1 · 2026-12-22 · 0.7.2 · a small loaded model no longer makes a quiet machine busy
 - `status` and `pick`: Ollama models under 2 GB together do not count as busy while the local card is quiet. For `pick --role llm` a host with only a loaded model is usable. A loaded model shows when it unloads, or that it never does.
 - [references/idle.md](references/idle.md): how to notice that ComfyUI restarted and lost the job. [references/placement.md](references/placement.md): Ollama's conversation cache on Apple silicon takes up to 10% of the disk.
