@@ -126,6 +126,54 @@ class TestIdle(Base):
         st = lw.host_status(self.host("a", "a", ollama=True), {})
         self.assertEqual(st["state"], "busy")
 
+    def loaded(self, size, util=1, **kw):
+        """One host with one loaded model of SIZE bytes; util None means no GPU reading (a remote host)."""
+        self.srv.comfy("a")
+        self.srv.ollama("ao", tags=["m:1b"], ps=[{"name": "m:1b", "size": size, "size_vram": size, "context_length": 2048, **kw}])
+        gpu = {"name": "RTX 4080", "vram_gb": 16, "used_gb": 1.4, "util_pct": util, "processes": []}
+        h = self.host("a", "a", ollama=True, roles=("image", "llm"))
+        h["local"] = util is not None
+        with mock.patch.object(lw, "local_gpu", return_value=gpu if h["local"] else None):
+            return h, lw.host_status(h, {})
+
+    def test_small_loaded_model_on_a_quiet_card_is_not_busy(self):
+        h, st = self.loaded(673552793)
+        self.assertEqual((st["state"], st["ready"], st["busy_by"]), ("idle", True, []))
+        self.assertIn("0.6 GB, too small", " ".join(st["reasons"]))
+        self.assertEqual(lw.pick(self.reg([h]), "image", statuses=[st])["action"], "run")
+
+    def test_small_loaded_model_still_counts_when_the_card_works_or_cannot_be_read(self):
+        for util, by in ((60, ["load", "loaded"]), (None, ["loaded"])):
+            with self.subTest(util=util):
+                self.assertEqual(self.loaded(673552793, util)[1]["busy_by"], by)
+
+    def test_large_loaded_model_blocks_a_render_but_not_a_text_job(self):
+        h, st = self.loaded(9 * 1024 ** 3)
+        self.assertEqual((st["state"], st["busy_by"]), ("busy", ["loaded"]))
+        self.assertEqual(lw.pick(self.reg([h]), "image", statuses=[st])["action"], "queue")
+        r = lw.pick(self.reg([h]), "llm", statuses=[st])
+        self.assertEqual((r["action"], r["hosts"]), ("run", ["a"]))
+        self.assertIn("a: shared, ollama has loaded: m:1b", r["notes"])
+
+    def test_text_job_prefers_an_idle_host_and_queues_behind_a_render(self):
+        h, st = self.loaded(9 * 1024 ** 3)
+        other = {"name": "b", "roles": ["llm"], "services": []}
+        idle = {"name": "b", "state": "idle", "services": [], "reasons": [], "busy_by": []}
+        self.assertEqual(lw.pick(self.reg([h, other]), "llm", statuses=[st, idle])["hosts"], ["b"])
+        self.srv.comfy("a", running=1)
+        st = lw.host_status(h, {})
+        self.assertEqual(lw.pick(self.reg([h]), "llm", statuses=[st])["action"], "queue")
+
+    def test_status_says_when_a_loaded_model_goes(self):
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc)
+        soon = (now + datetime.timedelta(minutes=4, seconds=10)).strftime("%Y-%m-%dT%H:%M:%S.1255088+00:00")
+        big = 9 * 1024 ** 3
+        self.assertIn("m:1b (unloads in 4 min if unused)", " ".join(self.loaded(big, expires_at=soon)[1]["reasons"]))
+        self.assertIn("m:1b (no expiry", " ".join(self.loaded(big, expires_at="2318-04-02T10:00:00.5Z")[1]["reasons"]))
+        for bad in ("", "0001-01-01T00:00:00Z", "soon", "2026-12-22T10:01:26"):
+            self.assertIsNone(lw.unload_in_min(bad))
+
     def test_split_model_marks_host_degraded(self):
         self.srv.comfy("a")
         self.srv.ollama("ao", tags=["m:8b"], ps=[{"name": "m:8b", "size": 22974100929,
