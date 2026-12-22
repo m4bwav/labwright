@@ -560,7 +560,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--save", action="store_true", help="store the medians as the baseline")
     p.add_argument("--force", action="store_true", help="run even when another model is loaded")
     p.add_argument("--parallel", metavar="1,2,4",
-                   help="instead: how many requests at once the host really serves (lw_sweep.py)")
+                   help="instead: how many requests at once the host really serves (lw_sweep.py). Refuses while any model is "
+                        "loaded; with --force a loaded MODEL keeps its context, not --ctx, and its keep_alive")
     p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
