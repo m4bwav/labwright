@@ -9,6 +9,8 @@
 | Ollama | `/api/ps` | loaded models |
 | local | `nvidia-smi --query-gpu`, `--query-compute-apps` | load, memory, processes |
 | local | `nvidia-smi --query-gpu` temperature.gpu, power.draw | `temp_c`, `power_w` in status (skipped when [N/A]) |
+| local | `nvidia-smi --query-gpu` power.limit, power.default_limit | doctor: a limit under the default |
+| local | `nvidia-smi --query-gpu` clocks_event_reasons_counters.* | bench: share of the run the clocks were held down (first card only) |
 | local | disk usage | free space per store |
 | local | `<comfyui_dir>/user/__manager/snapshots`, `custom_nodes` mtimes | doctor: snapshot older than the newest node pack |
 
