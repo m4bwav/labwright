@@ -596,20 +596,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", dest="envelope", action="store_true",
                     help='print {"ok", "data", "error"} for any subcommand; exit 0 ok, 1 not')
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("hosts")
-    p = sub.add_parser("status")
+    sub.add_parser("hosts", help="the registry of servers, checked")
+    p = sub.add_parser("status", help="each server idle, busy, draining or down, with the reason")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("where")
+    p = sub.add_parser("where", help="which server has a model")
     p.add_argument("model")
-    p = sub.add_parser("pick")
+    p = sub.add_parser("pick", help="the server to run on now, or the busy one to queue behind")
     p.add_argument("--role", required=True, choices=ROLES)
     p.add_argument("--model")
     p.add_argument("--vram", type=float)
     p.add_argument("--batch", action="store_true")
-    p = sub.add_parser("place")
+    p = sub.add_parser("place", help="which model folders keep enough free space after a download")
     p.add_argument("--size", type=float, required=True)
     p.add_argument("--role", choices=ROLES)
-    sub.add_parser("doctor")
+    sub.add_parser("doctor", help="status, and where the registry and the servers disagree")
     p = sub.add_parser("free", help="guarded: unload Ollama models, then ComfyUI free-memory (lw_free.py)")
     p.add_argument("--host", required=True)
     p.add_argument("--apply", action="store_true", help="act; without it only the guard verdict is printed")
@@ -627,6 +627,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tol", type=float, default=0.2, help="slow when decode < (1 - tol) x baseline")
     p.add_argument("--save", action="store_true", help="store the medians as the baseline")
     p.add_argument("--force", action="store_true", help="run even when another model is loaded")
+    p.add_argument("--parallel", metavar="1,2,4",
+                   help="instead: how many requests at once the host really serves (lw_sweep.py). Refuses while any model is "
+                        "loaded; with --force a loaded MODEL keeps its context, not --ctx, and its keep_alive")
     p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -679,6 +682,12 @@ def run(a, reg: dict):
         import lw_kvfit
         res = lw_kvfit.kvfit(reg, a.model, a.host, a.budget)
         return True, res, None if a.json else lw_kvfit.fmt(res)
+    if a.cmd == "bench" and a.parallel is not None:
+        if a.save or a.runs != 3 or a.tol != 0.2:
+            raise SystemExit("bench: --save, --runs and --tol belong to the baseline run, not to --parallel")
+        import lw_sweep
+        res = lw_sweep.sweep(reg, a.model, lw_sweep.parse_levels(a.parallel, a.ctx, a.predict), a.host, a.ctx, a.predict, a.force)
+        return res["ok"], res, None if a.json else lw_sweep.fmt(res)
     if a.cmd == "bench":
         import lw_bench
         res = lw_bench.bench(reg, a.model, a.host, a.ctx, a.runs, a.predict, a.tol, a.save, a.force)
