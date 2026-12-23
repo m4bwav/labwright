@@ -34,6 +34,12 @@ a fault seen live becomes a case in `tests/test_lw.py` before it is fixed.
 
 Newest first.
 
+### R-20261222-3 · 2026-12-22 · What slows a card without an error
+- Summary: What slows a card without an error. NVIDIA's driver counts, in microseconds, how long it held the clocks down per cause (`clocks_event_reasons_counters.*` in `nvidia-smi --help-query-gpu`), so two readings around a run give the share lost to heat, to the power supply's brake signal and to the power limit; a single reading of the active reasons misses whatever happened between two looks. Time at the power limit is normal under load, a limit below its default is not. thermalctl (https://github.com/ashishpatel26/thermalctl, MIT, commit f480099) caps clocks and power and writes a file to undo that after a crash, which shows the case to look for: a cap left behind by a tool that died. `nvidia-smi` lists no query field for a locked clock, so `bench` cannot name that one. <!-- harvestwright: thermalctl https://github.com/ashishpatel26/thermalctl tier - 2026-12-22 -->
+- Track: tooling
+- Sources: https://github.com/ashishpatel26/thermalctl
+- Magnitude: 0.3
+
 ### R-20261222-2 · 2026-12-22 · The endpoints hold; a small loaded model made a quiet machine look busy
 - Summary: ComfyUI 0.49.0 and Ollama 0.40.25 still answer every GET that lw.py uses, in the same shape. New since November: `/system_stats` lists all cards with the main one first; `/features` carries `server_boot_id`, new at every start (ComfyUI 0.47, 2026-12-02); `/api/jobs` lists jobs by status and can cancel one by id, beside `/queue`; Ollama on Apple silicon serves several requests at once (0.40.17) and keeps old conversations on disk, up to 10% of it (0.40.22, 2026-12-05). Elsewhere one request at a time stays the default. Run on a live pool, `status` called a quiet machine busy because of a 0.6 GB embedding model.
 - Track: subject, tooling, practice

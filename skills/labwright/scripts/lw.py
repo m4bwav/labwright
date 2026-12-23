@@ -17,6 +17,7 @@ Python 3.10+, standard library only.
 # harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03
 # harvestwright: al-kv-cache https://insiderllm.com/guides/kv-cache-optimization-guide/ tier - 2026-12-03
 # harvestwright: al-5060ti-bench https://insiderllm.com/guides/ (GPU benchmark guide; full URL in the harvest notes, kept out for the leak test) tier - 2026-12-03
+# harvestwright: thermalctl https://github.com/ashishpatel26/thermalctl tier - 2026-12-22 (gpu_limits; idea only)
 from __future__ import annotations
 
 import argparse
@@ -134,7 +135,8 @@ def run_read_cmd(argv: list[str], timeout: float = 5.0) -> str | None:
 
 
 def local_gpu() -> dict | None:
-    out = run_read_cmd(["nvidia-smi", "--query-gpu=name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw",
+    out = run_read_cmd(["nvidia-smi", "--query-gpu=name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw,"
+                        "power.limit,power.default_limit",
                         "--format=csv,noheader,nounits"])
     return parse_gpu(out, run_read_cmd(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
                                         "--format=csv,noheader,nounits"]))
@@ -150,7 +152,7 @@ def parse_gpu(out: str | None, apps: str | None) -> dict | None:
                "used_gb": round(float(parts[2]) / 1024, 1), "util_pct": float(parts[3])}
     except (IndexError, ValueError):
         return None
-    for key, i in (("temp_c", 4), ("power_w", 5)):
+    for key, i in (("temp_c", 4), ("power_w", 5), ("power_limit_w", 6), ("power_default_w", 7)):
         try:
             gpu[key] = float(parts[i])
         except (IndexError, ValueError):
@@ -161,6 +163,25 @@ def parse_gpu(out: str | None, apps: str | None) -> dict | None:
         if len(p) >= 3:
             gpu["processes"].append({"pid": p[0], "name": p[1], "mem_mb": p[2]})
     return gpu
+
+
+CLOCK_COUNTERS = ("sw_thermal_slowdown", "hw_thermal_slowdown", "hw_power_brake_slowdown", "sw_power_cap")
+
+
+def gpu_limits() -> dict | None:
+    """Power limits in watts and, per cause, the microseconds the driver has held this card's clocks down so far.
+    First card, like local_gpu. A query of its own: an old driver refuses a field it does not know."""
+    names = ("power_limit_w", "power_default_w") + CLOCK_COUNTERS
+    out = run_read_cmd(["nvidia-smi", "--query-gpu=power.limit,power.default_limit,"
+                        + ",".join("clocks_event_reasons_counters." + c for c in CLOCK_COUNTERS),
+                        "--format=csv,noheader,nounits"])
+    found = {}
+    for name, text in zip(names, (out or "").strip().split("\n")[0].split(",")):
+        try:
+            found[name] = float(text)
+        except ValueError:
+            pass  # [N/A] on some cards
+    return found or None
 
 
 def unload_in_min(expires_at: str | None, now: datetime.datetime | None = None) -> float | None:
@@ -524,6 +545,9 @@ def doctor(reg: dict, statuses: list[dict]) -> list[str]:
                              % (h["name"], want["name"], g["name"]))
             if want.get("vram_gb") and abs(float(want["vram_gb"]) - g["vram_gb"]) > 1.5:
                 notes.append("%s: registry VRAM %s GB but nvidia-smi reports %s GB" % (h["name"], want["vram_gb"], g["vram_gb"]))
+        if g and "power_limit_w" in g and g["power_limit_w"] < g.get("power_default_w", 0) - 1:
+            notes.append("%s: GPU power limit is %.0f W, default %.0f W: set on purpose, or left behind by a tuning tool that "
+                         "crashed" % (h["name"], g["power_limit_w"], g["power_default_w"]))
         for s in st.get("stores", []):
             if s["free_gb"] is None:
                 notes.append("%s: store %s not readable" % (h["name"], s["path"]))
