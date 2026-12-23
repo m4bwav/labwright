@@ -603,6 +603,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tol", type=float, default=0.2, help="slow when decode < (1 - tol) x baseline")
     p.add_argument("--save", action="store_true", help="store the medians as the baseline")
     p.add_argument("--force", action="store_true", help="run even when another model is loaded")
+    p.add_argument("--parallel", metavar="1,2,4",
+                   help="instead: how many requests at once the host really serves (lw_sweep.py). Refuses while any model is "
+                        "loaded; with --force a loaded MODEL keeps its context, not --ctx, and its keep_alive")
     p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -655,6 +658,12 @@ def run(a, reg: dict):
         import lw_kvfit
         res = lw_kvfit.kvfit(reg, a.model, a.host, a.budget)
         return True, res, None if a.json else lw_kvfit.fmt(res)
+    if a.cmd == "bench" and a.parallel is not None:
+        if a.save or a.runs != 3 or a.tol != 0.2:
+            raise SystemExit("bench: --save, --runs and --tol belong to the baseline run, not to --parallel")
+        import lw_sweep
+        res = lw_sweep.sweep(reg, a.model, lw_sweep.parse_levels(a.parallel, a.ctx, a.predict), a.host, a.ctx, a.predict, a.force)
+        return res["ok"], res, None if a.json else lw_sweep.fmt(res)
     if a.cmd == "bench":
         import lw_bench
         res = lw_bench.bench(reg, a.model, a.host, a.ctx, a.runs, a.predict, a.tol, a.save, a.force)
