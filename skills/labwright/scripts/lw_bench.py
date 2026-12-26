@@ -110,6 +110,13 @@ def why_slow(row: dict, base: dict) -> str | None:
     return "not heat, not the power limit: check for another job, a driver or an Ollama change" if "heat" in held and now else None
 
 
+def check_sizes(ctx: int, runs: int, predict: int) -> None:
+    """Refuse sizes that measure nothing: Ollama takes num_ctx 0 for a few tokens and num_predict 0 or less for no limit."""
+    bad = [name for name, v in (("--ctx", ctx), ("--runs", runs), ("--predict", predict)) if v < 1]
+    if bad:
+        raise SystemExit("bench: %s must be 1 or more" % ", ".join(bad))
+
+
 def bench_model(url: str, model: str, ctx: int, runs: int, predict: int, local: bool = False) -> dict:
     gen = url + "/api/generate"
     opts = {"num_ctx": ctx, "num_predict": predict, "temperature": 0, "seed": 1}
@@ -125,6 +132,9 @@ def bench_model(url: str, model: str, ctx: int, runs: int, predict: int, local: 
             dec.append(d)
             pre.append(p)
             tokens = r.get("prompt_eval_count") or tokens
+            if 0 < tokens < len(PROMPT.split()):  # every word takes a token or more: Ollama cut the prompt to fit
+                return {"model": model, "error": "only %d tokens of the prompt were read at ctx %d, so the speeds would mean "
+                                                 "nothing: use --ctx 1024 or more" % (tokens, ctx)}
         seconds, after = time.perf_counter() - t0, lw.gpu_limits() if local else None
         ps, _ = lw.http_get_json(url + "/api/ps")
         gpu = None
@@ -146,6 +156,7 @@ def bench_model(url: str, model: str, ctx: int, runs: int, predict: int, local: 
 
 def bench(reg: dict, models: list[str], host: str | None = None, ctx: int = 4096, runs: int = 3,
           predict: int = 128, tol: float = 0.2, save: bool = False, force: bool = False) -> dict:
+    check_sizes(ctx, runs, predict)
     base = load_baseline()
     rows, ok, wrote = [], True, False
     for h in reg.get("hosts", []):

@@ -16,7 +16,7 @@ URL = "http://fake-ollama"
 REG = {"hosts": [{"name": "a", "services": [{"type": "ollama", "url": URL}]}]}
 
 
-def fake(loaded=(), decode=50.0, gpu=1.0):
+def fake(loaded=(), decode=50.0, gpu=1.0, prompt=600):
     calls = []
 
     def post(url, body, timeout=None):
@@ -25,7 +25,7 @@ def fake(loaded=(), decode=50.0, gpu=1.0):
             return {}
         # 100 tokens in 1e9/decode ns -> decode tok/s; 600 prompt tokens at 2000 tok/s
         return {"eval_count": 100, "eval_duration": int(100 / decode * 1e9),
-                "prompt_eval_count": 600, "prompt_eval_duration": int(600 / 2000 * 1e9)}
+                "prompt_eval_count": prompt, "prompt_eval_duration": int(prompt / 2000 * 1e9)}
 
     def get(url, timeout=None):
         models = [{"name": m, "size": 100, "size_vram": 100} for m in loaded]
@@ -43,8 +43,8 @@ class BenchTest(unittest.TestCase):
     def tearDown(self):
         self.env.stop()
 
-    def run_bench(self, loaded=(), decode=50.0, gpu=1.0, **kw):
-        post, get, calls = fake(loaded, decode, gpu)
+    def run_bench(self, loaded=(), decode=50.0, gpu=1.0, prompt=600, **kw):
+        post, get, calls = fake(loaded, decode, gpu, prompt)
         with mock.patch.object(lw_bench, "post", post), mock.patch.object(lw, "http_get_json", get):
             return lw_bench.bench(REG, ["m:8b"], **kw), calls
 
@@ -55,6 +55,19 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(len(calls), 5)  # warm-up + 3 runs + unload
         self.assertEqual(calls[-1]["keep_alive"], 0)
         self.assertNotEqual(calls[1]["prompt"], calls[2]["prompt"])  # nonce defeats the prefix cache
+
+    def test_sizes_that_measure_nothing_are_refused(self):
+        for kw in ({"ctx": 0}, {"ctx": -1}, {"runs": 0}, {"predict": 0}, {"predict": -1}):
+            with self.assertRaisesRegex(SystemExit, "--%s must be 1 or more" % next(iter(kw))):
+                self.run_bench(**kw)
+
+    def test_cut_prompt_is_an_error_and_never_a_baseline(self):
+        for tokens in (3, 258):
+            res, calls = self.run_bench(ctx=512, save=True, prompt=tokens)
+            self.assertIn("only %d tokens of the prompt" % tokens, res["rows"][0]["error"])
+            self.assertFalse(res["ok"] or res["saved"])
+            self.assertEqual(calls[-1]["keep_alive"], 0)  # unloaded all the same
+        self.assertTrue(self.run_bench(ctx=1024)[0]["ok"])
 
     def test_save_then_slow_and_ok(self):
         self.run_bench(save=True)

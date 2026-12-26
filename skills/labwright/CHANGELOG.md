@@ -6,6 +6,11 @@ Every change to [SKILL.md](SKILL.md) and the scripts, with the reason. Newest fi
 <!-- harvestwright: al-kv-cache https://insiderllm.com/guides/kv-cache-optimization-guide/ tier - 2026-12-03 -->
 <!-- harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03 -->
 
+### C-20261225-1 · 2026-12-25 · 0.8.1 · `bench` refuses a context that cuts its prompt
+- because: `bench --ctx 0` printed a prefill speed measured on 3 tokens, and `--ctx 512` one measured on 258 of 714 (qwen3:8b, 2026-12-25). `--save` would have kept it as the baseline.
+- files: skills/labwright/scripts/lw_bench.py, tests/test_bench.py, version fields
+- A run whose prompt was cut is an error with the number of tokens read, and is never saved. `--ctx`, `--runs` and `--predict` below 1 are refused: `--runs 0` crashed, `--predict 0` or less sets no limit.
+
 ### C-20261223-1 · 2026-12-23 · 0.8.0 · `bench --parallel`: how many requests at once an Ollama host really serves
 - because: R-20261222-1. `bench` measured one request at a time. A server with one slot only queues the rest, so nobody could tell whether sending several jobs at once helps.
 - files: skills/labwright/scripts/lw_sweep.py (new), skills/labwright/scripts/lw.py, SKILL.md, RESEARCH.md, TESTS.md, tests/test_sweep.py (new), version fields
