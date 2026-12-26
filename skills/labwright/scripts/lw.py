@@ -617,6 +617,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("model", nargs="*")
     p.add_argument("--host")
     p.add_argument("--budget", type=float, default=14.5, help="VRAM budget in GB (default 14.5)")
+    p.add_argument("--kv", choices=("f16", "q8_0", "q4_0"),
+                   help="the server's OLLAMA_KV_CACHE_TYPE (default: the registry's kv_cache, this machine's variable, else f16)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("bench", help="guarded: decode/prefill tok/s per Ollama model vs a stored baseline (lw_bench.py)")
     p.add_argument("model", nargs="+")
@@ -680,7 +682,7 @@ def run(a, reg: dict):
         return res["ok"], res, None
     if a.cmd == "kvfit":
         import lw_kvfit
-        res = lw_kvfit.kvfit(reg, a.model, a.host, a.budget)
+        res = lw_kvfit.kvfit(reg, a.model, a.host, a.budget, a.kv)
         return True, res, None if a.json else lw_kvfit.fmt(res)
     if a.cmd == "bench" and a.parallel is not None:
         if a.save or a.runs != 3 or a.tol != 0.2:

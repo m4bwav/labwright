@@ -9,7 +9,7 @@ Per host:
 - `gpu` `{name, vram_gb}` for a discrete card, or `unified_gb` for shared memory. `doctor` compares `gpu.name` and `vram_gb` with what ComfyUI and `nvidia-smi` report.
 - `ram_gb`, `speed` (relative; `pick` tries faster hosts first).
 - `roles`: any of image, video, music, llm, train.
-- `services`: `{type: comfyui|ollama|http, url}`; `http` takes an optional `health` path.
+- `services`: `{type: comfyui|ollama|http, url}`; `http` takes an optional `health` path, `ollama` an optional `kv_cache` (`q8_0` or `q4_0`, its `OLLAMA_KV_CACHE_TYPE`; `kvfit` cannot ask a remote server for it).
 - `stores`: `{path, kind}`; remote stores may carry `free_gb` and `free_checked` (a dated figure, used when the disk cannot be read).
 - `comfyui_dir` (local hosts): ComfyUI root; `doctor` warns when its newest ComfyUI-Manager snapshot is older than the newest `custom_nodes` folder.
 - `free.allow_processes`: extra GPU process names `free` may ignore.

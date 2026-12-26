@@ -40,6 +40,33 @@ def fake_get(loaded):
 
 
 class KvFit(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"OLLAMA_KV_CACHE_TYPE": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_cache_type(self):
+        svc = {"kv_cache": "q8_0"}
+        self.assertEqual(lw_kvfit.kv_type(svc, False), ("q8_0", "registry"))
+        self.assertEqual(lw_kvfit.kv_type(svc, False, "f16"), ("f16", "--kv"))
+        with mock.patch.dict(os.environ, {"OLLAMA_KV_CACHE_TYPE": " Q4_0 "}):
+            self.assertEqual(lw_kvfit.kv_type({}, True), ("q4_0", "OLLAMA_KV_CACHE_TYPE"))
+            self.assertEqual(lw_kvfit.kv_type({}, False), ("f16", "assumed"))  # this machine's variable says nothing about another
+        with mock.patch.dict(os.environ, {"OLLAMA_KV_CACHE_TYPE": "q6_K"}):
+            self.assertEqual(lw_kvfit.kv_type({}, True), ("f16", "assumed"))
+
+    def test_growth_matches_the_measured_sizes(self):
+        # llama3.1:8b on a 16 GB card, 4096 to 32768 tokens, GB (2026-12-25)
+        for kind, grew in (("f16", 3.934), ("q8_0", 2.172), ("q4_0", 1.234)):
+            told = (lw_kvfit.KV_SHARE[kind] + lw_kvfit.BUFFER) * 131072 * 28672 / 1e9
+            self.assertTrue(grew <= told <= 1.2 * grew, (kind, told))
+
+    def test_quantized_cache_fits_more(self):
+        with mock.patch.object(lw_kvfit, "show", lambda base, m: SHOW.get(m)), \
+             mock.patch.object(lw, "http_get_json", fake_get(["granite4.2:8b"])):
+            got = [lw_kvfit.kvfit(REG, [], kv=k)["rows"][0]["fit_ctx"] for k in ("f16", "q8_0", "q4_0")]
+        self.assertEqual(got, [32768, 65536, 131072])
+
     def run_kvfit(self, models, loaded=()):
         with mock.patch.object(lw_kvfit, "show", lambda base, m: SHOW.get(m)), \
              mock.patch.object(lw, "http_get_json", fake_get(loaded)):
@@ -73,7 +100,7 @@ class KvFit(unittest.TestCase):
             with mock.patch.object(lw_kvfit, "show", lambda base, m: SHOW.get(m)), \
                  mock.patch.object(lw, "http_get_json", fake_get(["llama3.1:8b"])), redirect_stdout(out):
                 self.assertEqual(lw.main(["--hosts", p, "kvfit"]), 0)
-        self.assertIn("a llama3.1:8b: kv=128.0 KiB/token", out.getvalue())
+        self.assertIn("a llama3.1:8b: kv=128.0 KiB/token (f16, assumed)", out.getvalue())
         self.assertIn("fit ctx=65536", out.getvalue())
 
 

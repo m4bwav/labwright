@@ -6,6 +6,11 @@ Every change to [SKILL.md](SKILL.md) and the scripts, with the reason. Newest fi
 <!-- harvestwright: al-kv-cache https://insiderllm.com/guides/kv-cache-optimization-guide/ tier - 2026-12-03 -->
 <!-- harvestwright: al-num-ctx-overflow https://insiderllm.com/guides/num-ctx-vram-overflow-slow-inference/ tier - 2026-12-03 -->
 
+### C-20261225-2 · 2026-12-25 · 0.9.0 · `kvfit` knows a quantized KV cache
+- because: R-20261225-1. `kvfit` took every cache for f16. On a server with `OLLAMA_KV_CACHE_TYPE=q8_0` it gave granite4.2:8b 32768 tokens where 65536 stay on the GPU.
+- files: skills/labwright/scripts/lw_kvfit.py, skills/labwright/scripts/lw.py, SKILL.md, references/registry.md, RESEARCH.md, tests/test_kvfit.py, version fields
+- The type comes from `--kv f16|q8_0|q4_0`, from `kv_cache` on the Ollama service in the registry, or for the local host from this machine's variable; else f16 as before. The line names the type and where it came from.
+
 ### C-20261225-1 · 2026-12-25 · 0.8.1 · `bench` refuses a context that cuts its prompt
 - because: `bench --ctx 0` printed a prefill speed measured on 3 tokens, and `--ctx 512` one measured on 258 of 714 (qwen3:8b, 2026-12-25). `--save` would have kept it as the baseline.
 - files: skills/labwright/scripts/lw_bench.py, tests/test_bench.py, version fields
