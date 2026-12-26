@@ -22,6 +22,7 @@ import urllib.request
 import lw
 
 BUFFER = 0.1  # the compute buffer grows with num_ctx: measured 0.01-0.09 x the f16 KV bytes, whatever the cache type
+LOW = 0.8  # a measured base under this part of the estimate was taken with another cache type than the one assumed
 KV_SHARE = {"f16": 1.0, "q8_0": 17 / 32, "q4_0": 9 / 32}  # of the f16 bytes: blocks of 32 values in 34 or 18 bytes
 DEFAULT_BUDGET_GB = 14.5
 
@@ -94,15 +95,18 @@ def fit_model(base_url: str, model: str, budget: float, kind: str = "f16") -> di
     weights = next((m.get("size") for m in (tags or {}).get("models") or [] if m.get("name") == model), None)
     ps, _ = lw.http_get_json(base_url + "/api/ps")
     base, src = None, None
+    guess = weights + share * (per_tok * 4096 + fixed) if weights else None
     for m in (ps or {}).get("models") or []:
         # some models (gemma4) report a size below their weights: trust only sizes >= weights
         if m.get("name") == model and m.get("size") and m.get("size") == m.get("size_vram") \
                 and weights and m["size"] >= weights:
-            base, src = m["size"] - growth * ((m.get("context_length") or 4096) - 4096), "measured"
+            taken = m["size"] - growth * ((m.get("context_length") or 4096) - 4096)
+            if taken >= LOW * guess:
+                base, src = taken, "measured"
     if base is None:
         if not weights:
             return {**out, "error": "not installed"}
-        base, src = weights + share * (per_tok * 4096 + fixed), "estimate"
+        base, src = guess, "estimate"
     ctx = fit_ctx(base, growth, budget, top)
     return {**out, "kv_kib_per_token": round(share * per_tok / 1024, 1), "fixed_gb": round(share * fixed / 1e9, 2),
             "base_gb": round(base / 1e9, 2), "base_src": src, "max_ctx": top, "fit_ctx": ctx,
@@ -112,6 +116,8 @@ def fit_model(base_url: str, model: str, budget: float, kind: str = "f16") -> di
 def kvfit(reg: dict, models: list[str], host: str | None = None, budget_gb: float = DEFAULT_BUDGET_GB,
           kv: str | None = None) -> dict:
     """Per Ollama service: the named models, or the loaded ones when none is named."""
+    if not budget_gb > 0:
+        raise SystemExit("kvfit: --budget must be above 0")
     rows = []
     for h in reg.get("hosts", []):
         if host and h.get("name") != host:

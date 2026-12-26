@@ -61,6 +61,27 @@ class KvFit(unittest.TestCase):
             told = (lw_kvfit.KV_SHARE[kind] + lw_kvfit.BUFFER) * 131072 * 28672 / 1e9
             self.assertTrue(grew <= told <= 1.2 * grew, (kind, told))
 
+    def test_a_size_taken_under_another_type_is_not_a_base(self):
+        # granite4.2:8b loaded at 65536 on a q8_0 server is 11.2 GB; read as f16 its size at 4096 would be 0.13 GB
+        def get(url, timeout=None):
+            if url.endswith("/api/ps"):
+                return {"models": [{"name": "granite4.2:8b", "size": 11198000000, "size_vram": 11198000000, "context_length": 65536}]}, None
+            return fake_get(())(url)
+        for kind, src, ctx in (("f16", "estimate", 32768), ("q8_0", "measured", 65536)):
+            with mock.patch.object(lw_kvfit, "show", lambda base, m: SHOW.get(m)), mock.patch.object(lw, "http_get_json", get):
+                r = lw_kvfit.kvfit(REG, [], kv=kind)["rows"][0]
+            self.assertEqual((r["base_src"], r["fit_ctx"]), (src, ctx))
+
+    def test_budget_must_be_a_size(self):
+        for b in (0, -5, float("nan")):
+            with self.assertRaises(SystemExit):
+                lw_kvfit.kvfit(REG, ["llama3.1:8b"], budget_gb=b)
+
+    def test_registry_type_is_checked(self):
+        for kind, bad in (("q8_0", 0), ("F16", 0), ("", 0), (None, 0), ("q6_K", 1), (8, 1), (True, 1)):
+            reg = {"hosts": [{"name": "a", "services": [{"type": "ollama", "url": URL, "kv_cache": kind}]}]}
+            self.assertEqual(sum("kv_cache" in p for p in lw.validate(reg)), bad, kind)
+
     def test_quantized_cache_fits_more(self):
         with mock.patch.object(lw_kvfit, "show", lambda base, m: SHOW.get(m)), \
              mock.patch.object(lw, "http_get_json", fake_get(["granite4.2:8b"])):

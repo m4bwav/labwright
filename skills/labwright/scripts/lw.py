@@ -86,6 +86,8 @@ def validate(reg: dict) -> list[str]:
                 problems.append("%s: unknown service type %s" % (n, s.get("type")))
             if not str(s.get("url", "")).startswith(("http://", "https://")):
                 problems.append("%s: service url must start with http:// or https://" % n)
+            if str(s.get("kv_cache") or "f16").strip().lower() not in ("f16", "q8_0", "q4_0"):
+                problems.append("%s: kv_cache is f16, q8_0 or q4_0, not %r" % (n, s["kv_cache"]))
     return problems
 
 
