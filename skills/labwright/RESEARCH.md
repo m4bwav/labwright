@@ -14,7 +14,6 @@ Findings behind [SKILL.md](SKILL.md). Changes: [CHANGELOG.md](CHANGELOG.md). Les
 - Remote GPU load for hosts without a local probe (Apple silicon, other Linux boxes).
 - A disk figure for hosts whose HTTP APIs report none.
 - An engine server that is neither ComfyUI nor Ollama (basalt, a llama.cpp server, vLLM: OpenAI-style `/v1/models`, a health route with load progress) registers today only as `http`, up or down: `where` lists none of its models, `pick` gets no busy signal from it, and `pick --vram` cannot say that a job needs host RAM beside VRAM (experts kept in RAM). Decide the service type once such a server runs in the pool (R-20261207-1).
-- Quantized KV on Ollama (`OLLAMA_KV_CACHE_TYPE=q8_0`, about half of f16 by its FAQ, one setting for the whole server): `kvfit` assumes f16 and no read endpoint reports the server's setting. Measure a model's size at two contexts under q8_0 on the 16 GB card before giving `kvfit` a cache-type option (R-20261207-1).
 
 ## Search plan
 
@@ -33,6 +32,13 @@ a fault seen live becomes a case in `tests/test_lw.py` before it is fixed.
 ## Log
 
 Newest first.
+
+### R-20261225-1 · 2026-12-25 · What a quantized KV cache saves and costs on a 16 GB card
+- Summary: Three Ollama 0.40.25 servers, alike but for `OLLAMA_KV_CACHE_TYPE`, flash attention on, one 16 GB NVIDIA card. From 4096 to 32768 tokens llama3.1:8b grew by 3.93 GB (f16), 2.17 (q8_0) and 1.23 (q4_0): 17/32 and 9/32 of the f16 cache, plus a compute buffer of about 0.18 GB that no type shrinks. granite4.2:8b at 65536 took 16.7 GB with f16, 88% on the GPU and 25 tokens/s; with q8_0 11.2 GB, all on the GPU, 47 tokens/s. Where both fit, decoding was 2 to 4% slower with q8_0. Recall of six numbers from a list of 5,000 or 18,000 tokens, two models, 144 answers per type: f16 88 right, q8_0 92, q4_0 69. So q8_0 cost nothing we could see and q4_0 did. Two models and one kind of question: no proof for code or long reasoning.
+- Track: subject
+- Sources: https://insiderllm.com/guides/, https://docs.ollama.com/faq
+- Magnitude: 1
+- Applied: C-20261225-2
 
 ### R-20261222-3 · 2026-12-22 · What slows a card without an error
 - Summary: What slows a card without an error. NVIDIA's driver counts, in microseconds, how long it held the clocks down per cause (`clocks_event_reasons_counters.*` in `nvidia-smi --help-query-gpu`), so two readings around a run give the share lost to heat, to the power supply's brake signal and to the power limit; a single reading of the active reasons misses whatever happened between two looks. Time at the power limit is normal under load, a limit below its default is not. thermalctl (https://github.com/ashishpatel26/thermalctl, MIT, commit f480099) caps clocks and power and writes a file to undo that after a crash, which shows the case to look for: a cap left behind by a tool that died. `nvidia-smi` lists no query field for a locked clock, so `bench` cannot name that one. <!-- harvestwright: thermalctl https://github.com/ashishpatel26/thermalctl tier - 2026-12-22 -->
