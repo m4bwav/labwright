@@ -15,6 +15,8 @@ New to this? Start with [Getting started](https://github.com/m4bwav/labwright/wi
 /plugin install labwright@labwright
 ```
 
+Google Antigravity: `agy plugin install https://github.com/m4bwav/labwright`.
+
 ## Set up the registry
 
 Copy `skills/labwright/hosts.example.json` to `hosts.json` in a private folder, set `LABWRIGHT_HOME` to that folder, and fill in your hosts (roles, services, GPU, model stores, floor). Then:
