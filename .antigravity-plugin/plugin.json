@@ -1,0 +1,10 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "labwright",
+  "description": "The user's local AI servers (ComfyUI, Ollama) as one read-only pool: host registry, status and idle checks, where a model lives, which host to pick or queue on, where a download fits the disk floor, doctor for drift. lw.py hosts, status, where, pick, place, doctor.",
+  "author": {
+    "name": "m4bwav"
+  },
+  "repository": "https://github.com/m4bwav/labwright",
+  "license": "MIT"
+}
