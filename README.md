@@ -34,8 +34,9 @@ python skills/labwright/scripts/lw.py doctor
 | `where <model>` | which host has a checkpoint, LoRA or Ollama tag |
 | `pick --role R [--model M] [--vram GB] [--batch]` | the idle host (or every idle host for a batch), or which busy host to queue behind |
 | `place --size GB [--role R]` | which stores keep the floor after a download |
-| `kvfit [MODEL...]` | the largest context an Ollama model can have and still stay on the GPU |
+| `kvfit [MODEL...] [--kv TYPE]` | the largest context an Ollama model can have and still stay on the GPU, also with a quantized cache |
 | `bench MODEL...` | tokens per second against a stored baseline: is this host slower than it was |
+| `bench MODEL --parallel 1,2,4` | whether sending several jobs at once is faster on this host, and how many |
 | `free --host H [--apply]` | whether it is safe to unload the models on a local host, and with `--apply` does it |
 | `doctor` | status plus drift between the registry and what the probes see |
 
